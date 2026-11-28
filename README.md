@@ -81,24 +81,68 @@ python -m streamlit run data_downloading_script/streamlit_app.py
 
 Open [http://localhost:8501](http://localhost:8501) to choose publishers and the document count. Downloads are saved in `data_downloading_script/downloads/`. The downloader runs independently of the FastAPI app.
 
+## Run EDIS locally on macOS
+
+If `uv` is missing, install it with Homebrew. Other installation methods are available in the [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/).
+
+```sh
+brew install uv
+```
+
+Clone the project, create the Python 3.12 environment, and install dependencies.
+
+```sh
+git clone https://github.com/sunnysavita10/project-01-Enterprise-document-intelligent-system.git
+cd project-01-Enterprise-document-intelligent-system
+uv python list
+uv python install 3.12
+uv venv env --python 3.12 --seed
+source env/bin/activate
+python -m pip install -r requirements.txt
+```
+
+Create `.env` if it is missing, then open it in TextEdit.
+
+```sh
+test -f .env || cp .env.example .env
+open -e .env
+```
+
+Set `GROQ_API_KEY` and `HF_TOKEN` for the default setup, or see [Configure the language model](#configure-the-language-model) for OpenAI and Gemini. Save the file, then start the app from the project root.
+
+```sh
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8080 --reload
+```
+
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080). To run the separate [Streamlit downloader](#run-the-standalone-streamlit-downloader), use the same Streamlit command after activating the macOS environment.
+
 ## Planned AWS ETL Pipeline
 
 EventBridge Scheduler triggers recurring runs. For an on-demand run, start the state machine manually with the publishers and document count. The pipeline runs independently of the EDIS app and has no Streamlit dependency.
 
-```text
-EventBridge Scheduler / Manual trigger
-                ↓
-      Step Functions Standard
-                ↓
-      Publisher jobs run in parallel
-                ↓
-      Extract → Transform → Load
-      Lambda      Lambda      S3
-                ↓
-      Run report in S3 + CloudWatch logs
+```mermaid
+flowchart TD
+    Scheduler["EventBridge Scheduler<br/>Recurring runs"] --> Orchestrator
+    Manual["Manual start<br/>Publishers and document count"] --> Orchestrator
+    Orchestrator["Step Functions Standard<br/>Retries, execution status, and concurrency"] --> PublisherMap
+
+    subgraph PublisherMap["Map state: one parallel branch per publisher"]
+        direction LR
+        Extract["Extract Lambda<br/>Discover and download publisher documents"] --> Transform["Transform Lambda<br/>Validate, clean, and structure files"]
+        Transform --> Load["Load to S3<br/>Write processed data"]
+    end
+
+    PublisherMap --> Data[("S3 data bucket<br/>raw/ and processed/")]
+    PublisherMap --> Report[("S3 run report<br/>Summary of each run")]
+    PublisherMap --> Logs["CloudWatch<br/>Logs and alarms"]
+
+    classDef control fill:#37307d,stroke:#7469b8,color:#fff
+    classDef worker fill:#075348,stroke:#2da28f,color:#fff
+    class Scheduler,Manual,Orchestrator control
+    class Extract,Transform,Load worker
 ```
 
-Each publisher job discovers and validates its documents before writing the output to S3. A Lambda worker can perform both the extract and transform steps. Step Functions tracks execution status, S3 holds the run report, and CloudWatch captures worker logs.
+Each publisher branch downloads source files into the `raw/` prefix and writes validated outputs to `processed/`. The diagram shows separate Lambda stages for extraction and transformation. Step Functions tracks execution status, S3 holds the run report, and CloudWatch collects worker logs and supports alarms.
 
 ## Implementation Status
 
@@ -168,7 +212,7 @@ Source files include the [document chat graph](app/ai_module/document_chat_graph
 
 ## Configure the language model
 
-Run the commands below from the project folder after completing [Run EDIS locally on Windows](#run-edis-locally-on-windows).
+Run the commands below from the project folder after completing the local setup for [Windows](#run-edis-locally-on-windows) or [macOS](#run-edis-locally-on-macos).
 
 Add the API key for each provider you select. Groq is the default. Set `LLM_PROVIDER` to change the provider for document chat, analysis, and comparison. Each model variable is optional and accepts a model ID supported by the selected provider.
 
