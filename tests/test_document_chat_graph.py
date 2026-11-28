@@ -1,4 +1,6 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from unittest.mock import call, patch
 
 import pytest
@@ -277,3 +279,62 @@ def test_document_conversations_stay_separate_from_general_memory(session):
     with pytest.raises(HTTPException) as error:
         portal.session_detail(session_id, "another-user")
     assert error.value.status_code == 404
+
+
+@pytest.mark.parametrize("scope", ["document", "general"])
+def test_concurrent_chats_serialize_only_the_same_conversation(session, scope):
+    portal, session_id = session
+    first_id, other_id = "a" * 32, "b" * 32
+    model_started, release_model, followup_started = Event(), Event(), Event()
+    contexts = {}
+
+    def reply(question, history, documents):
+        contexts[question] = [turn["content"] for turn in history]
+        if question == "First message":
+            model_started.set()
+            assert release_model.wait(5)
+        if question == "Second message":
+            followup_started.set()
+        return f"Reply to {question}"
+
+    def chat(question, conversation_id):
+        request = AskRequest(question=question, conversation_id=conversation_id)
+        if scope == "general":
+            return portal.direct_chat(request, "owner")
+        return portal.chat(session_id, "owner", request)
+
+    with patch.object(portal.document_chat, "general_reply", side_effect=reply), ThreadPoolExecutor(3) as pool:
+        first = pool.submit(chat, "First message", first_id)
+        try:
+            assert model_started.wait(5)
+            followup = pool.submit(chat, "Second message", first_id)
+            other = pool.submit(chat, "Another conversation", other_id)
+            assert other.result(5).answer == "Reply to Another conversation"
+            assert not followup_started.is_set()
+        finally:
+            release_model.set()
+        assert first.result(5).answer == "Reply to First message"
+        assert followup.result(5).answer == "Reply to Second message"
+
+    assert contexts["Second message"] == ["First message", "Reply to First message"]
+    assert contexts["Another conversation"] == []
+    if scope == "general":
+        assert len(portal.general_chat_history("owner", other_id)) == 2
+    else:
+        assert len(portal.session_detail(session_id, "owner")["history"]) == 6
+
+
+def test_document_chat_rechecks_manifest_before_saving_reply(session):
+    portal, session_id = session
+
+    def reply(*_):
+        manifest = portal.warehouse.owned(session_id, "owner")
+        manifest["documents"].append({"name": "updated.txt", "sha256": "test", "pages": 1, "chunks": 1})
+        portal.warehouse.save_manifest(manifest)
+        return "A reply using the old context."
+
+    with patch.object(portal.document_chat, "general_reply", side_effect=reply):
+        with pytest.raises(HTTPException, match="knowledge base changed") as error:
+            portal.chat(session_id, "owner", AskRequest(question="Check the document."))
+    assert error.value.status_code == 409
+    assert portal.session_detail(session_id, "owner")["history"] == []

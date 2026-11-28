@@ -2,9 +2,6 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import replace
-from hashlib import sha256
-from pathlib import Path
 from time import perf_counter
 from typing import Annotated
 
@@ -20,7 +17,7 @@ from app.ai_module.schemas import (
     InstructionDefaults, InstructionPreference, ResultReview, ReviewDecision,
 )
 from app.security import current_user, get_settings, require_session_id
-from app.ai_module.document_ingestion import parse_bytes, read_upload, read_upload_bytes
+from app.ai_module.document_ingestion import read_upload, read_upload_bytes
 from app.services.document_workflows import PortalService
 
 router = APIRouter(prefix="/api", tags=["Document Portal"])
@@ -145,78 +142,31 @@ def general_chat_history(conversation_id: str, user: User, portal: Portal, respo
     return {"history": portal.general_chat_history(user, require_session_id(conversation_id))}
 
 
-def document_result_key(
-    settings: Settings, user: str, version: int, *documents: tuple[str, bytes], custom_instructions: str = ""
-) -> tuple:
-    models = {
-        "google": (settings.google_chat_model,),
-        "groq": (settings.groq_chat_model, *settings.groq_fallback_models),
-        "openai": (settings.openai_chat_model,),
-    }
-    return (
-        user, version, settings.llm_provider, models[settings.llm_provider],
-        settings.max_upload_mb, settings.max_pages, settings.max_extracted_chars,
-        tuple((name, sha256(content).hexdigest()) for name, content in documents),
-        sha256(custom_instructions.encode("utf-8")).hexdigest(),
-    )
-
-
 @router.post("/analyze", response_model=DocumentAnalysis)
 async def analyze(
-    file: UploadFile, user: User, portal: Portal, settings: Conf, response: Response,
+    file: UploadFile, user: User, portal: Portal, response: Response,
     custom_instructions: CustomInstructions = "",
 ) -> DocumentAnalysis:
-    analysis_settings = replace(
-        settings,
-        max_upload_mb=settings.max_analysis_file_mb,
-        max_pages=settings.max_analysis_pages,
-        max_extracted_chars=settings.max_analysis_extracted_chars,
-    )
-    instructions = custom_instructions.strip()
     with track_operation("document_analysis", "Document analysis"):
-        name, content = await read_upload_bytes(file, analysis_settings)
-
-        def analyze_document() -> DocumentAnalysis:
-            key = document_result_key(analysis_settings, user, 1, (name, content), custom_instructions=instructions)
-            return portal.document_results.resolve(
-                "document_analysis", key, DocumentAnalysis,
-                lambda: portal.analyze(parse_bytes(name, content, analysis_settings), instructions),
-            )
-
-        result = await run_in_threadpool(analyze_document)
-        response.headers["X-Review-ID"] = await run_in_threadpool(portal.result_reviews.create, user, "analysis")
+        upload = await read_upload_bytes(file, portal.analysis_settings)
+        result, review_id = await run_in_threadpool(portal.analyze_upload, user, upload, custom_instructions)
+        response.headers["X-Review-ID"] = review_id
         response.headers["Cache-Control"] = "no-store"
         return result
 
 
 @router.post("/compare", response_model=CompareResponse)
 async def compare(
-    reference: UploadFile, actual: UploadFile, user: User, portal: Portal, settings: Conf, response: Response,
+    reference: UploadFile, actual: UploadFile, user: User, portal: Portal, response: Response,
     custom_instructions: CustomInstructions = "",
 ) -> CompareResponse:
-    instructions = custom_instructions.strip()
     with track_operation("document_compare", "Document comparison"):
-        reference_name, reference_content = await read_upload_bytes(reference, settings)
-        actual_name, actual_content = await read_upload_bytes(actual, settings)
-
-        def compare_documents() -> CompareResponse:
-            key = document_result_key(
-                settings, user, 1,
-                (Path(reference_name).suffix.lower(), reference_content),
-                (Path(actual_name).suffix.lower(), actual_content),
-                custom_instructions=instructions,
-            )
-            return portal.document_results.resolve(
-                "document_compare", key, CompareResponse,
-                lambda: portal.compare(
-                    parse_bytes(reference_name, reference_content, settings),
-                    parse_bytes(actual_name, actual_content, settings),
-                    instructions,
-                ),
-            )
-
-        result = await run_in_threadpool(compare_documents)
-        response.headers["X-Review-ID"] = await run_in_threadpool(portal.result_reviews.create, user, "compare")
+        reference_upload = await read_upload_bytes(reference, portal.settings)
+        actual_upload = await read_upload_bytes(actual, portal.settings)
+        result, review_id = await run_in_threadpool(
+            portal.compare_upload, user, reference_upload, actual_upload, custom_instructions,
+        )
+        response.headers["X-Review-ID"] = review_id
         response.headers["Cache-Control"] = "no-store"
         return result
 
@@ -224,14 +174,14 @@ async def compare(
 @router.get("/instructions", response_model=InstructionDefaults)
 def instruction_defaults(user: User, portal: Portal, response: Response) -> InstructionDefaults:
     response.headers["Cache-Control"] = "no-store"
-    return portal.warehouse.instruction_defaults(user)
+    return portal.instructions.get(user)
 
 
 @router.put("/instructions/{workflow}", status_code=204)
 def save_instruction_default(
     workflow: DocumentWorkflow, preference: InstructionPreference, user: User, portal: Portal
 ) -> Response:
-    portal.warehouse.save_instruction_default(user, workflow, preference.instructions)
+    portal.instructions.save(user, workflow, preference.instructions)
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 

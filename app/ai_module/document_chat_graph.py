@@ -28,7 +28,7 @@ class ChatState(ChatInput):
 
 
 def build_document_chat_graph(chat: DocumentChatService, index: IndexService):
-    """Build a graph invoked while the portal holds the session storage lock."""
+    """Build the retrieval and answering graph for a document conversation."""
 
     def rewrite_query(state: ChatState) -> dict:
         if state["history"]:
@@ -37,7 +37,7 @@ def build_document_chat_graph(chat: DocumentChatService, index: IndexService):
 
     def retrieve(state: ChatState) -> dict:
         logger.info("document_chat_search", message="Searching the document index.", top_k=state["top_k"])
-        hits = index.search_locked(
+        hits = index.search(
             state["session_id"], state["user"], state["query"], k=state["top_k"]
         )
         logger.info("document_chat_search_finished", message="Document search finished.", matching_chunks=len(hits))

@@ -9,13 +9,18 @@ import os
 import tempfile
 import threading
 import uuid
+from collections.abc import Hashable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
+from typing import Literal
+from weakref import WeakValueDictionary
 
 from fastapi import HTTPException
+from pydantic import ConfigDict, TypeAdapter
+from typing_extensions import NotRequired, TypedDict
 
-from app.ai_module.schemas import DocumentWorkflow, InstructionDefaults
 from app.security import require_session_id
 
 
@@ -23,33 +28,68 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+class IndexedDocument(TypedDict):
+    __pydantic_config__ = ConfigDict(extra="allow")
+
+    name: str
+    sha256: str
+    pages: int
+    chunks: int
+
+
+class SessionManifest(TypedDict):
+    __pydantic_config__ = ConfigDict(extra="allow")
+
+    session_id: str
+    owner: str
+    created_at: str
+    documents: list[IndexedDocument]
+    vector_backend: NotRequired[str | None]
+    embedding_profile: NotRequired[str | None]
+    dataset_key: NotRequired[str | None]
+
+
+class StoredMessage(TypedDict):
+    __pydantic_config__ = ConfigDict(extra="allow")
+
+    role: Literal["user", "assistant"]
+    content: str
+    conversation_id: NotRequired[str | None]
+    answer_kind: NotRequired[Literal["general", "document"]]
+    sources: NotRequired[list[dict]]
+
+
+MANIFEST_ADAPTER = TypeAdapter(SessionManifest)
+HISTORY_ADAPTER = TypeAdapter(list[StoredMessage])
+
+
+class KeyedLocks:
+    def __init__(self) -> None:
+        self._registry_lock = threading.Lock()
+        self._locks = WeakValueDictionary()
+
+    @contextmanager
+    def hold(self, key: Hashable) -> Iterator[None]:
+        with self._registry_lock:
+            lock = self._locks.get(key)
+            if lock is None:
+                lock = self._locks[key] = threading.RLock()
+        with lock:
+            yield
+
+
 class SessionStorage:
     def __init__(self, root: Path):
         self.root = root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self.index_locks = KeyedLocks()
+        self.conversation_locks = KeyedLocks()
         self.general_chat_lock = threading.RLock()
-        self.instruction_defaults_lock = threading.Lock()
 
     def general_history_path(self, owner: str) -> Path:
         owner_key = sha256(owner.encode("utf-8")).hexdigest()
         return self.root.parent / "general_chat" / f"{owner_key}.json"
-
-    def _instruction_defaults_path(self, owner: str) -> Path:
-        owner_key = sha256(owner.encode("utf-8")).hexdigest()
-        return self.root.parent / "instruction_defaults" / f"{owner_key}.json"
-
-    def instruction_defaults(self, owner: str) -> InstructionDefaults:
-        with self.instruction_defaults_lock:
-            values = self.read_json(self._instruction_defaults_path(owner), fallback={})
-        return InstructionDefaults.model_validate(values)
-
-    def save_instruction_default(self, owner: str, workflow: DocumentWorkflow, instructions: str) -> None:
-        path = self._instruction_defaults_path(owner)
-        with self.instruction_defaults_lock:
-            values = self.read_json(path, fallback={})
-            values[workflow] = instructions
-            self.write_json(path, values)
 
     def path(self, sid: str) -> Path:
         require_session_id(sid)
@@ -60,24 +100,28 @@ class SessionStorage:
             sid = uuid.uuid4().hex
             folder = self.path(sid)
             folder.mkdir(mode=0o700)
-            manifest = {"session_id": sid, "owner": owner, "created_at": utc_now(), "documents": []}
-            self.write_json(folder / "manifest.json", manifest)
+            manifest = SessionManifest(session_id=sid, owner=owner, created_at=utc_now(), documents=[])
+            self.save_manifest(manifest)
             self.write_json(folder / "history.json", [])
             return self.public_manifest(manifest)
 
-    def owned(self, sid: str, owner: str) -> dict:
-        directory = self.path(sid)
-        manifest_path = directory / "manifest.json"
-        if not manifest_path.is_file():
+    def owned(self, sid: str, owner: str) -> SessionManifest:
+        manifest_path = self.path(sid) / "manifest.json"
+        with self.lock:
+            manifest = self.read_json(manifest_path, fallback={})
+        if manifest.get("owner") != owner:
             raise HTTPException(status_code=404, detail="Session not found")
-        m = self.read_json(manifest_path)
-        if m.get("owner") != owner:
-            # Avoid leaking whether another user's session exists.
-            raise HTTPException(status_code=404, detail="Session not found")
-        return m
+        return MANIFEST_ADAPTER.validate_python(manifest)
+
+    def save_manifest(self, manifest: SessionManifest) -> None:
+        with self.lock:
+            self.write_json(self.path(manifest["session_id"]) / "manifest.json", manifest)
+
+    def read_history(self, path: Path) -> list[StoredMessage]:
+        return HISTORY_ADAPTER.validate_python(self.read_json(path))
 
     @staticmethod
-    def public_manifest(manifest: dict) -> dict:
+    def public_manifest(manifest: SessionManifest) -> dict:
         return {k: manifest[k] for k in ("session_id", "created_at", "documents")}
 
     @staticmethod
@@ -92,17 +136,28 @@ class SessionStorage:
         return tempfile.mkstemp(prefix=".pending-", suffix=path.suffix, dir=str(path.parent))
 
     @classmethod
-    def write_json(cls, path: Path, obj) -> None:
+    @contextmanager
+    def _atomic_file(cls, path: Path, mode: str, **options):
         fd, tmp = cls._tmp(path)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(obj, f, ensure_ascii=False, indent=2)
+            with os.fdopen(fd, mode, **options) as f:
+                yield f
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp, path)
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
+
+    @classmethod
+    def write_json(cls, path: Path, obj) -> None:
+        with cls._atomic_file(path, "w", encoding="utf-8") as file:
+            json.dump(obj, file, ensure_ascii=False, indent=2)
+
+    @classmethod
+    def write_bytes(cls, path: Path, content: bytes) -> None:
+        with cls._atomic_file(path, "wb") as file:
+            file.write(content)
 
 
     def delete(self, sid: str, owner: str) -> None:

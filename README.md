@@ -158,7 +158,7 @@ Each publisher branch downloads source files into the `raw/` prefix and writes v
 | Monitoring / Tracing Layer | ✅ | `structlog` JSONL logs, request IDs, and LangSmith traces. Infrastructure dashboards and alerts are pending. |
 | Evaluation Layer | ✅ | An offline Document Chat benchmark that checks factual accuracy, citations, missing evidence, and routing. |
 | Security Layer | ✅ | Login, password hashing, JWT support, session ownership, upload validation, and trace masking. |
-| Testing Layer | ✅ | Flake8, pytest, and a GitHub Actions workflow for pushes and pull requests. 31 tests passed locally. |
+| Testing Layer | ✅ | Flake8, pytest, and a GitHub Actions workflow for pushes and pull requests. 37 tests passed locally. |
 
 ### Feature Status
 
@@ -208,7 +208,13 @@ flowchart TD
 - **Follow-up query rewrite.** After “What was LIC's solvency ratio?”, the follow-up “And the previous year?” can become “What was LIC's solvency ratio in the previous financial year?” The graph searches with the rewritten query and gives the answer model the original question, recent document-chat history, and retrieved excerpts. With no document-chat history, the graph searches with the original question.
 - **Retrieval and citations.** The default search requests up to four chunks from the authenticated user's indexed session. The backend accepts citations only for source IDs included in the current model context. The UI shows the document, page, and excerpt.
 
-Source files include the [document chat graph](app/ai_module/document_chat_graph.py), [routing and answer validation](app/ai_module/document_chat.py), [Chroma retrieval](app/ai_module/retrieval.py), and [conversation orchestration](app/services/document_workflows.py).
+Source files include the [document chat graph](app/ai_module/document_chat_graph.py), [routing and answer validation](app/ai_module/document_chat.py), [Chroma retrieval](app/ai_module/retrieval.py), and [conversation orchestration](app/services/conversations.py).
+
+## Low-level design
+
+- FastAPI routes validate requests and deliver responses. `PortalService` coordinates Analysis and Compare result caching, model execution, and review creation. [API routes](app/api/routes.py) · [PortalService](app/services/document_workflows.py)
+- General and document chat serialize messages within each conversation. Different conversations can run concurrently. Document chat rechecks the knowledge-base manifest before saving a reply. [Conversation service](app/services/conversations.py)
+- Index writes coordinate per knowledge base. The manifest publishes a batch after Chroma writes and source-file writes succeed. Search filters on manifest hashes, and ingestion retries use stable chunk IDs. The locks are scoped to the running app process. [Index service](app/ai_module/retrieval.py) · [Session storage](app/services/session_storage.py)
 
 ## Configure the language model
 

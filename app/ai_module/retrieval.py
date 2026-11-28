@@ -5,6 +5,7 @@ import hashlib
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
+from threading import Lock
 
 from fastapi import HTTPException
 from structlog import get_logger
@@ -19,7 +20,7 @@ from app.ai_module.document_ingestion import (
     ParsedDocument,
     chunk_pages,
 )
-from app.services.session_storage import SessionStorage
+from app.services.session_storage import IndexedDocument, SessionManifest, SessionStorage
 
 logger = get_logger(LOGGER_NAME)
 LOCAL_EMBEDDING_PROFILE = f"huggingface-local-fastembed:{LOCAL_EMBEDDING_MODEL}"
@@ -31,8 +32,9 @@ class IndexService:
         self.local_embedder = LocalHuggingFaceEmbeddings()
         self.settings = settings
         self._chroma = None
+        self._client_lock = Lock()
 
-    def _check_index(self, manifest: dict) -> str:
+    def _check_index(self, manifest: SessionManifest) -> str:
         provider = self.settings.embedding_provider
         profile = (
             f"huggingface-hosted:{self.settings.huggingface_embedding_model}"
@@ -52,7 +54,7 @@ class IndexService:
         return self.local_embedder if profile == LOCAL_EMBEDDING_PROFILE else self.embedder
 
     def _save_parsed_document(
-        self, manifest: dict, document: ParsedDocument, digest: str, chunks: list[dict]
+        self, manifest: SessionManifest, document: ParsedDocument, digest: str, chunks: list[dict]
     ) -> None:
         timestamp = datetime.fromisoformat(manifest["created_at"]).astimezone()
         session_folder = self.settings.output_dir / timestamp.strftime("%Y-%m-%d_%H-%M-%S_%f")
@@ -70,34 +72,40 @@ class IndexService:
         })
 
     def _client(self):
-        if self._chroma is None:
-            import chromadb
+        with self._client_lock:
+            if self._chroma is None:
+                import chromadb
 
-            self._chroma = chromadb.PersistentClient(
-                path=str(self.settings.storage_root / "chroma")
-            )
+                self._chroma = chromadb.PersistentClient(path=str(self.settings.storage_root / "chroma"))
         return self._chroma
 
     @staticmethod
     def _collection_name(sid: str) -> str:
         return f"session-{sid}"
 
-    def has_saved_index(self, sid: str, manifest: dict) -> bool:
+    def has_saved_index(self, sid: str, manifest: SessionManifest) -> bool:
         from chromadb.errors import NotFoundError
 
         if not manifest["documents"]:
             return False
-        try:
-            self._check_index(manifest)
-            collection = self._client().get_collection(
-                self._collection_name(sid), embedding_function=None
-            )
-            return collection.count() >= sum(doc["chunks"] for doc in manifest["documents"])
-        except (HTTPException, NotFoundError):
-            return False
+        with self.warehouse.index_locks.hold(sid):
+            try:
+                if self.warehouse.owned(sid, manifest["owner"]) != manifest:
+                    return False
+                self._check_index(manifest)
+                collection = self._client().get_collection(self._collection_name(sid), embedding_function=None)
+                for document in manifest["documents"]:
+                    ids = collection.get(
+                        where={"sha256": document["sha256"]}, limit=document["chunks"], include=[],
+                    )["ids"]
+                    if len(ids) != document["chunks"]:
+                        return False
+                return True
+            except (HTTPException, NotFoundError):
+                return False
 
     def delete_session(self, sid: str, owner: str) -> None:
-        with self.warehouse.lock:
+        with self.warehouse.index_locks.hold(sid):
             from chromadb.errors import NotFoundError
 
             self.warehouse.owned(sid, owner)
@@ -107,30 +115,31 @@ class IndexService:
                 pass
             self.warehouse.delete(sid, owner)
 
-    def add(self, sid: str, owner: str, documents: list[ParsedDocument]) -> dict:
-        with self.warehouse.lock:
+    def add(self, sid: str, owner: str, documents: list[ParsedDocument], *, dataset_key: str | None = None) -> dict:
+        with self.warehouse.index_locks.hold(sid):
             manifest = self.warehouse.owned(sid, owner)
             folder = self.warehouse.path(sid)
             embedding_profile = self._check_index(manifest)
             existing_hashes = {d["sha256"] for d in manifest["documents"]}
-            new_documents: list[dict] = []
+            new_documents: list[IndexedDocument] = []
             new_chunks: list[dict] = []
-            new_files: list[tuple[str, bytes]] = []
+            parsed_files: list[tuple[ParsedDocument, str, list[dict]]] = []
             for document in documents:
                 digest = hashlib.sha256(document.content).hexdigest()
                 if digest in existing_hashes:
                     continue
                 existing_hashes.add(digest)
-                file_key = f"{digest}{Path(document.filename).suffix.lower()}"
                 chunks = chunk_pages(document, self.settings.chunk_size, self.settings.chunk_overlap)
                 for offset, chunk in enumerate(chunks):
                     # Stable identity includes content digest AND page/chunk offset.
                     chunk["chunk_id"] = f"{digest}:{chunk['page']}:{offset}"
-                self._save_parsed_document(manifest, document, digest, chunks)
                 new_chunks.extend(chunks)
                 new_documents.append({"name": document.filename, "sha256": digest, "pages": len(document.pages), "chunks": len(chunks)})
-                new_files.append((file_key, document.content))
+                parsed_files.append((document, digest, chunks))
             if not new_documents:
+                if dataset_key is not None and manifest.get("dataset_key") != dataset_key:
+                    manifest["dataset_key"] = dataset_key
+                    self.warehouse.save_manifest(manifest)
                 logger.info(
                     "document_index_no_changes", message="All submitted documents were already indexed.",
                     skipped_duplicates=len(documents),
@@ -161,33 +170,19 @@ class IndexService:
                 "document_index_write_started", message="Embeddings are ready. Saving documents and vectors to the search index.",
                 documents=len(new_documents), vectors=len(vectors),
             )
-            for filename, content in new_files:
-                fpath = folder / filename
-                if not fpath.exists():
-                    fpath.write_bytes(content)
-            client = self._client()
-            collection = client.get_or_create_collection(
-                self._collection_name(sid),
-                embedding_function=None,
-                configuration={"hnsw": {"space": "cosine"}},
-            )
-            batch_size = client.get_max_batch_size()
-            for start in range(0, len(new_chunks), batch_size):
-                batch = new_chunks[start:start + batch_size]
-                collection.upsert(
-                    ids=[chunk["chunk_id"] for chunk in batch],
-                    embeddings=vectors[start:start + len(batch)],
-                    documents=[chunk["text"] for chunk in batch],
-                    metadatas=[
-                        {"document": chunk["document"], "page": chunk["page"],
-                         "sha256": chunk["chunk_id"].split(":", 1)[0]}
-                        for chunk in batch
-                    ],
-                )
+            self._write_vectors(sid, new_chunks, vectors, reset=not manifest["documents"])
+            for document, digest, chunks in parsed_files:
+                filename = f"{digest}{Path(document.filename).suffix.lower()}"
+                self.warehouse.write_bytes(folder / filename, document.content)
+                self._save_parsed_document(manifest, document, digest, chunks)
+
+            # Search only exposes hashes after the complete batch and source files are committed.
             manifest["vector_backend"] = "chroma"
             manifest["embedding_profile"] = embedding_profile
             manifest["documents"].extend(new_documents)
-            self.warehouse.write_json(folder / "manifest.json", manifest)
+            if dataset_key is not None:
+                manifest["dataset_key"] = dataset_key
+            self.warehouse.save_manifest(manifest)
             logger.info(
                 "document_index_ready", message="The new documents are indexed and ready to search.",
                 added_documents=len(new_documents), added_chunks=len(new_chunks),
@@ -195,18 +190,46 @@ class IndexService:
             )
             return {"added_documents": len(new_documents), "added_chunks": len(new_chunks), "skipped_duplicates": len(documents) - len(new_documents)}
 
+    def _write_vectors(self, sid: str, chunks: list[dict], vectors: list[list[float]], *, reset: bool) -> None:
+        from chromadb.errors import NotFoundError
+
+        client = self._client()
+        name = self._collection_name(sid)
+        if reset:
+            # An interrupted first ingestion can leave vectors for an unpublished embedding profile.
+            try:
+                client.delete_collection(name)
+            except NotFoundError:
+                pass
+        collection = client.get_or_create_collection(
+            name, embedding_function=None, configuration={"hnsw": {"space": "cosine"}},
+        )
+        batch_size = client.get_max_batch_size()
+        for start in range(0, len(chunks), batch_size):
+            batch = chunks[start:start + batch_size]
+            collection.upsert(
+                ids=[chunk["chunk_id"] for chunk in batch],
+                embeddings=vectors[start:start + len(batch)],
+                documents=[chunk["text"] for chunk in batch],
+                metadatas=[
+                    {"document": chunk["document"], "page": chunk["page"],
+                     "sha256": chunk["chunk_id"].split(":", 1)[0]}
+                    for chunk in batch
+                ],
+            )
+
     def search(self, sid: str, owner: str, question: str, k: int = 4) -> list[dict]:
-        with self.warehouse.lock:
-            return self.search_locked(sid, owner, question, k)
+        with self.warehouse.index_locks.hold(sid):
+            return self.search_locked(sid, owner, question, k=k)
 
     def search_locked(self, sid: str, owner: str, question: str, k: int) -> list[dict]:
-        """Search while the caller holds the warehouse lock for the operation."""
+        """Search while the caller holds this knowledge base's index lock."""
         manifest = self.warehouse.owned(sid, owner)
         profile = self._check_index(manifest)
         return self._search_chroma(sid, manifest, question, k, self._embedder_for(profile))
 
     def _search_chroma(
-        self, sid: str, manifest: dict, question: str, k: int, embedder: Embedder
+        self, sid: str, manifest: SessionManifest, question: str, k: int, embedder: Embedder
     ) -> list[dict]:
         from chromadb.errors import NotFoundError
 
