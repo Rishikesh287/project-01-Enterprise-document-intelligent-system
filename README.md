@@ -130,6 +130,42 @@ Each publisher job discovers and validates its documents before writing the outp
 | LLM Gateway | ⏳ | Gateway options are documented below. The app currently calls providers directly. |
 | Async | ✅ | Upload, dataset loading, analysis, and comparison use async API routes. Blocking operations run in a thread pool. |
 
+## Agentic RAG Architecture
+
+EDIS routes each message to General Chat or the document workflow. Uploading files or selecting **Load Dataset** creates the searchable knowledge base.
+
+```mermaid
+flowchart TD
+    Upload["Upload Documents or Load Dataset"] --> Index["Parse, chunk, and embed documents"]
+    Index --> Chroma[("Session-scoped Chroma index")]
+
+    Ask["User question and conversation history"] --> Route{"Does the question need documents?"}
+    Route -->|General chat| General["Generate an LLM reply without retrieval"]
+    Route -->|Documents required| Ready{"Is a knowledge base available?"}
+    Ready -->|No| Load["Ask the user to upload or load documents"]
+    Ready -->|Yes| Rewrite["Rewrite a follow-up using document chat history"]
+    Rewrite --> Search["Embed the query and retrieve top-K chunks"]
+    Chroma --> Search
+    Search --> RetryCheck{"Rewritten query returned zero hits?"}
+    RetryCheck -->|Yes| Retry["Search once with the original question"]
+    RetryCheck -->|No| Evidence{"Chunks available?"}
+    Retry --> Evidence
+    Evidence -->|No| NoEvidence["Return a no-evidence reply without citations"]
+    Evidence -->|Yes| Generate["Generate an answer and source IDs from excerpts"]
+    Generate --> Validate{"Answer present with valid source IDs?"}
+    Validate -->|No| NoEvidence
+    Validate -->|Yes| Sources["Resolve source IDs to filenames, pages, and excerpts"]
+    General --> Save["Return the reply and save conversation history"]
+    NoEvidence --> Save
+    Sources --> Save
+```
+
+- **Routing.** Simple greetings receive a direct model reply. Other requests go through a validated intent router. If the route output is invalid, EDIS retries once and asks the user to rephrase if the retry fails.
+- **Follow-up query rewrite.** After “What was LIC's solvency ratio?”, the follow-up “And the previous year?” can become “What was LIC's solvency ratio in the previous financial year?” The graph searches with the rewritten query and gives the answer model the original question, recent document-chat history, and retrieved excerpts. With no document-chat history, the graph searches with the original question.
+- **Retrieval and citations.** The default search requests up to four chunks from the authenticated user's indexed session. The backend accepts citations only for source IDs included in the current model context. The UI shows the document, page, and excerpt.
+
+Source files include the [document chat graph](app/ai_module/document_chat_graph.py), [routing and answer validation](app/ai_module/document_chat.py), [Chroma retrieval](app/ai_module/retrieval.py), and [conversation orchestration](app/services/document_workflows.py).
+
 ## Configure the language model
 
 Run the commands below from the project folder after completing [Run EDIS locally on Windows](#run-edis-locally-on-windows).
