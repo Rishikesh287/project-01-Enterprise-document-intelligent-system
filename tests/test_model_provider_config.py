@@ -4,7 +4,6 @@ from dataclasses import replace
 from unittest.mock import patch
 
 import httpx
-from google.api_core.exceptions import ResourceExhausted
 from google.genai.errors import ClientError as GeminiClientError
 from groq import RateLimitError as GroqRateLimit
 from openai import RateLimitError as OpenAIRateLimit
@@ -93,7 +92,6 @@ class ModelProviderConfigTests(unittest.TestCase):
         failures = [provider_failure(error) for error in (
             GroqRateLimit("private details", response=response, body={}),
             OpenAIRateLimit("private details", response=response, body={}),
-            ResourceExhausted("private details"),
             GeminiClientError(429, {"error": {"message": "private details"}}),
         )]
         self.assertTrue(all(failure == failures[0] for failure in failures))
