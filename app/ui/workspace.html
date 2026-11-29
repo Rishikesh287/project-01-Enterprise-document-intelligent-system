@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=workspace-fullscreen-1" />
+  <link rel="stylesheet" href="/static/styles.css?v=workspace-accordions-1" />
 </head>
 <body class="workspace-app">
   <header class="app-header">
@@ -29,12 +29,6 @@
     </div>
 
     <div class="app-header-actions">
-      <label class="active-knowledge-base" for="knowledge-base-select">
-        <span>Active knowledge base</span>
-        <select id="knowledge-base-select" aria-label="Active knowledge base">
-          <option value="">General chat</option>
-        </select>
-      </label>
       <span class="mode-pill">AI-assisted</span>
       <a class="app-header-link" href="/docs">Docs</a>
       <a class="button button-small button-secondary app-header-home" href="/">Home</a>
@@ -64,58 +58,82 @@
             </nav>
 
             <div class="workspace-sidebar-content">
-                <section class="workspace-resources" aria-labelledby="workspace-resources-title">
-                  <div class="sidebar-section-heading">
-                    <span class="card-kicker">Knowledge base</span>
-                    <h2 id="workspace-resources-title">Manage documents</h2>
-                  </div>
-                  <p class="workspace-sidebar-description">Add files or load the configured server dataset.</p>
-
-                  <div class="knowledge-base-controls">
-                    <div class="knowledge-base-create">
-                      <label class="visually-hidden" for="knowledge-base-name">New knowledge base name</label>
-                      <input id="knowledge-base-name" type="text" maxlength="80" placeholder="Name a knowledge base" />
-                      <button id="knowledge-base-create" class="button button-small button-secondary" type="button">Create</button>
-                    </div>
-                    <button id="knowledge-base-delete" class="button button-small button-danger" type="button" disabled>Delete knowledge base</button>
-                    <p id="knowledge-base-status" class="session-status" role="status"></p>
-                  </div>
-
-                  <label class="upload-zone compact" for="chat-files">
-                    <span class="upload-icon">
-                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4M5 14v5h14v-5"/></svg>
+                <section id="knowledge-base-section" class="workspace-resources" aria-labelledby="workspace-resources-title">
+                  <button id="knowledge-base-toggle" class="sidebar-section-toggle" type="button" aria-controls="knowledge-base-content" aria-expanded="false">
+                    <span class="sidebar-section-heading">
+                      <span class="card-kicker">Knowledge base</span>
+                      <span id="workspace-resources-title" class="sidebar-section-title" role="heading" aria-level="2">Manage documents</span>
                     </span>
-                    <span class="upload-title">Drag &amp; drop or <strong>browse</strong></span>
-                    <span class="upload-meta">PDF, DOCX or TXT · up to 5 files</span>
-                    <input id="chat-files" class="file-control" type="file" accept=".pdf,.docx,.txt" multiple />
-                  </label>
+                    <svg class="sidebar-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                  </button>
+                  <div id="knowledge-base-content" class="sidebar-section-content is-collapsed">
+                    <div class="sidebar-section-content-inner">
+                      <p class="workspace-sidebar-description">Add files or load the configured server dataset.</p>
 
-                  <div class="source-actions">
-                    <button id="upload-btn" class="button button-primary" type="button">
-                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4M5 14v5h14v-5"/></svg>
-                      Upload Documents
-                    </button>
-                    <button id="dataset-btn" class="button button-secondary" type="button">
-                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v12H4V7ZM8 3h8v4H8V3Z"/><path d="M9 11h6M9 15h4"/></svg>
-                      Load Dataset
-                    </button>
+                      <label class="active-knowledge-base" for="knowledge-base-select">
+                        <span>Active knowledge base</span>
+                        <select id="knowledge-base-select" aria-label="Active knowledge base">
+                          <option value="">General chat</option>
+                        </select>
+                      </label>
+
+                      <div class="knowledge-base-controls">
+                        <div class="knowledge-base-create">
+                          <label class="visually-hidden" for="knowledge-base-name">New knowledge base name</label>
+                          <input id="knowledge-base-name" type="text" maxlength="80" placeholder="Name a knowledge base" />
+                          <button id="knowledge-base-create" class="button button-small button-secondary" type="button">Create</button>
+                        </div>
+                        <button id="knowledge-base-delete" class="button button-small button-danger" type="button" disabled>Delete knowledge base</button>
+                        <p id="knowledge-base-status" class="session-status" role="status"></p>
+                      </div>
+
+                      <label class="upload-zone compact" for="chat-files">
+                        <span class="upload-icon">
+                          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4M5 14v5h14v-5"/></svg>
+                        </span>
+                        <span class="upload-title">Drag &amp; drop or <strong>browse</strong></span>
+                        <span class="upload-meta">PDF, DOCX or TXT · up to 5 files</span>
+                        <input id="chat-files" class="file-control" type="file" accept=".pdf,.docx,.txt" multiple />
+                      </label>
+
+                      <div class="source-actions">
+                        <button id="upload-btn" class="button button-primary" type="button">
+                          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4M5 14v5h14v-5"/></svg>
+                          Upload Documents
+                        </button>
+                        <button id="dataset-btn" class="button button-secondary" type="button">
+                          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v12H4V7ZM8 3h8v4H8V3Z"/><path d="M9 11h6M9 15h4"/></svg>
+                          Load Dataset
+                        </button>
+                      </div>
+
+                      <div class="dataset-note">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM12 11v5M12 8h.01"/></svg>
+                        <span>Server dataset files come from <code>documents/</code>.</span>
+                      </div>
+                      <p id="session-status" class="session-status" aria-live="polite">No knowledge base created yet.</p>
+                    </div>
                   </div>
+                </section>
 
-                  <div class="dataset-note">
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM12 11v5M12 8h.01"/></svg>
-                    <span>Server dataset files come from <code>documents/</code>.</span>
+                <section id="document-library" class="document-library">
+                  <button id="document-library-toggle" class="sidebar-section-toggle" type="button" aria-controls="document-library-content" aria-expanded="false">
+                    <span class="sidebar-section-title" role="heading" aria-level="2">Document Library</span>
+                    <svg class="sidebar-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                  </button>
+                  <div id="document-library-content" class="sidebar-section-content is-collapsed">
+                    <div class="sidebar-section-content-inner">
+                      <p id="document-library-status" class="library-status">Select a knowledge base to view its files.</p>
+                      <ul id="document-library-list" class="document-library-list" aria-label="Indexed documents"></ul>
+                    </div>
                   </div>
-                  <p id="session-status" class="session-status" aria-live="polite">No knowledge base created yet.</p>
-
-                  <details id="document-library" class="document-library" open>
-                    <summary><span>Document Library</span></summary>
-                    <p id="document-library-status" class="library-status">Select a knowledge base to view its files.</p>
-                    <ul id="document-library-list" class="document-library-list" aria-label="Indexed documents"></ul>
-                  </details>
                 </section>
 
                 <details id="conversation-history" class="conversation-history" open>
-                  <summary>Chat History</summary>
+                  <summary class="sidebar-section-summary">
+                    <span class="sidebar-section-title" role="heading" aria-level="2">Chat History</span>
+                    <svg class="sidebar-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                  </summary>
                   <p id="conversation-list-status" class="library-status">No saved chats yet.</p>
                   <ul id="conversation-list" class="conversation-list" aria-label="Saved conversations"></ul>
                 </details>
@@ -257,6 +275,6 @@
     <span id="processing-message"></span>
   </div>
 
-  <script src="/static/app.js?v=workspace-fullscreen-1"></script>
+  <script src="/static/app.js?v=workspace-accordions-1"></script>
 </body>
 </html>

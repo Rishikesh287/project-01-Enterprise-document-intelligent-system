@@ -7,11 +7,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from time import perf_counter
 
+import bleach
+import markdown
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.openapi.docs import get_swagger_ui_html
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from langchain_core.exceptions import OutputParserException
 from starlette.concurrency import run_in_threadpool
@@ -29,7 +32,19 @@ from app.utils.provider_errors import provider_failure
 from app.services.document_workflows import PortalService
 
 UI = Path(__file__).resolve().parent / "ui"
+PROJECT_README = UI.parent.parent / "README.md"
 logger = get_logger(LOGGER_NAME)
+DOCS_TAGS = {
+    "a", "blockquote", "br", "code", "del", "div", "em", "h1", "h2", "h3",
+    "h4", "h5", "h6", "hr", "li", "ol", "p", "pre", "strong", "sub", "sup",
+    "table", "tbody", "td", "th", "thead", "tr", "ul",
+}
+DOCS_ATTRIBUTES = {
+    "*": ["class", "id"],
+    "a": ["href", "title", "class", "id"],
+    "td": ["align"],
+    "th": ["align"],
+}
 
 
 def log_failure(event: str, message: str, error: Exception, status_code: int, **details) -> None:
@@ -97,6 +112,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title="Document Intelligence Portal V2",
         version="2.0.0",
         lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
     )
     app.state.settings = conf
     app.state.portal = portal
@@ -116,6 +133,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/", include_in_schema=False)
     def index() -> FileResponse:
         return FileResponse(UI / "index.html", headers={"Cache-Control": "no-store"})
+
+    @app.get("/docs", include_in_schema=False)
+    def project_docs() -> HTMLResponse:
+        renderer = markdown.Markdown(extensions=["fenced_code", "sane_lists", "tables", "toc"])
+        rendered_content = renderer.convert(PROJECT_README.read_text(encoding="utf-8"))
+        sanitized_content = bleach.clean(
+            rendered_content,
+            tags=DOCS_TAGS,
+            attributes=DOCS_ATTRIBUTES,
+            protocols={"http", "https", "mailto"},
+            strip=True,
+        )
+        sanitized_toc = bleach.clean(
+            renderer.toc,
+            tags=DOCS_TAGS,
+            attributes=DOCS_ATTRIBUTES,
+            protocols={"http", "https", "mailto"},
+            strip=True,
+        )
+        template = (UI / "docs.html").read_text(encoding="utf-8")
+        page = template.replace("<!-- DOCUMENTATION_TOC -->", sanitized_toc)
+        page = page.replace("<!-- DOCUMENTATION_CONTENT -->", sanitized_content)
+        return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api-reference", include_in_schema=False)
+    def api_reference() -> HTMLResponse:
+        if app.openapi_url is None:
+            raise RuntimeError("The OpenAPI schema is disabled.")
+        return get_swagger_ui_html(
+            openapi_url=app.openapi_url,
+            title=f"{app.title} | API Reference",
+        )
 
     @app.get("/workspace", include_in_schema=False, response_model=None)
     def workspace(request: Request) -> FileResponse | RedirectResponse:

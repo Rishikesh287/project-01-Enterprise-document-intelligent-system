@@ -135,6 +135,44 @@ document.addEventListener('keydown', event => {
 const syncSidebarMode = event => setSidebarCollapsed(event.matches);
 if (mobileSidebarQuery.addEventListener) mobileSidebarQuery.addEventListener('change', syncSidebarMode);
 else mobileSidebarQuery.addListener(syncSidebarMode);
+function readSidebarPreference(key) {
+  try {
+    return window.localStorage.getItem(key) === 'true';
+  } catch (error) {
+    console.warn(`Could not read sidebar preference "${key}".`, error);
+    return false;
+  }
+}
+function saveSidebarPreference(key, expanded) {
+  try {
+    window.localStorage.setItem(key, String(expanded));
+  } catch (error) {
+    console.warn(`Could not save sidebar preference "${key}".`, error);
+  }
+}
+function initializeSidebarDisclosure(toggleId, contentId, storageKey) {
+  const toggle = $(toggleId);
+  const content = $(contentId);
+  function setExpanded(expanded, persist = false) {
+    toggle.setAttribute('aria-expanded', String(expanded));
+    content.classList.toggle('is-collapsed', !expanded);
+    if (persist) saveSidebarPreference(storageKey, expanded);
+  }
+  setExpanded(readSidebarPreference(storageKey));
+  toggle.addEventListener('click', () => {
+    setExpanded(toggle.getAttribute('aria-expanded') !== 'true', true);
+  });
+}
+initializeSidebarDisclosure(
+  'knowledge-base-toggle',
+  'knowledge-base-content',
+  'edis.workspace.knowledgeBaseExpanded',
+);
+initializeSidebarDisclosure(
+  'document-library-toggle',
+  'document-library-content',
+  'edis.workspace.documentLibraryExpanded',
+);
 function selectWorkspaceTab(tab) {
   for (const candidate of workspaceTabs) {
     const selected = candidate === tab;

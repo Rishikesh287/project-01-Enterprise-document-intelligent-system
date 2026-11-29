@@ -57,7 +57,7 @@ code { color: #b9ceff; font-family: ui-monospace, SFMono-Regular, Consolas, mono
 
 .button { min-height: 2.9rem; display: inline-flex; align-items: center; justify-content: center; gap: .55rem; padding: .72rem 1.2rem; color: var(--text); border: 1px solid transparent; border-radius: .78rem; cursor: pointer; font-weight: 650; font-size: .9rem; line-height: 1; transition: transform .2s ease, box-shadow .2s ease, border-color .2s ease, background .2s ease; }
 .button:hover { transform: translateY(-2px); }
-.button:focus-visible, .tab:focus-visible, .sidebar-toggle:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visible { outline: 2px solid #7ca1ff; outline-offset: 3px; }
+.button:focus-visible, .tab:focus-visible, .sidebar-toggle:focus-visible, .sidebar-section-toggle:focus-visible, .sidebar-section-summary:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visible { outline: 2px solid #7ca1ff; outline-offset: 3px; }
 .button:disabled { opacity: .55; cursor: wait; transform: none; }
 .button[aria-busy="true"] { opacity: .9; }
 .button[aria-busy="true"]::before {
@@ -178,10 +178,21 @@ code { color: #b9ceff; font-family: ui-monospace, SFMono-Regular, Consolas, mono
 .tab.active { color: white; border-color: rgba(112, 143, 222, .2); background: linear-gradient(110deg, rgba(78, 124, 255, .18), rgba(139, 92, 246, .1)); box-shadow: inset 2px 0 var(--blue-bright); }
 .tab svg { width: 1rem; height: 1rem; }
 .workspace-sidebar-content { min-width: 0; display: grid; align-content: start; gap: 1rem; padding: .9rem; }
-.workspace-resources { min-width: 0; }
+.workspace-resources, .document-library { min-width: 0; }
+.sidebar-section-toggle { width: 100%; min-height: 2.7rem; display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .35rem .1rem .5rem; color: var(--text); border: 0; background: transparent; text-align: left; cursor: pointer; }
+.sidebar-section-toggle:hover .sidebar-section-title { color: white; }
+.sidebar-section-heading { min-width: 0; display: grid; gap: .25rem; }
 .sidebar-section-heading .card-kicker { font-size: .6rem; }
-.sidebar-section-heading h2 { margin-top: .3rem; font-size: 1rem; }
+.sidebar-section-title { color: var(--muted-strong); font-size: .78rem; font-weight: 650; line-height: 1.3; }
+.sidebar-chevron { width: .95rem; height: .95rem; flex: 0 0 auto; color: var(--muted); transition: transform .22s ease, color .18s ease; }
+.sidebar-section-toggle:hover .sidebar-chevron, .sidebar-section-summary:hover .sidebar-chevron { color: var(--text); }
+.sidebar-section-toggle[aria-expanded="true"] .sidebar-chevron, .conversation-history[open] .sidebar-chevron { transform: rotate(90deg); }
+.sidebar-section-content { display: grid; grid-template-rows: 1fr; opacity: 1; visibility: visible; transition: grid-template-rows .24s ease, opacity .18s ease, visibility .24s linear; }
+.sidebar-section-content.is-collapsed { grid-template-rows: 0fr; opacity: 0; visibility: hidden; pointer-events: none; }
+.sidebar-section-content-inner { min-height: 0; overflow: hidden; padding-bottom: .2rem; }
 .workspace-sidebar-description { margin-top: .35rem; color: var(--muted); font-size: .71rem; line-height: 1.5; }
+.workspace-sidebar .active-knowledge-base { display: grid; gap: .35rem; margin-top: .75rem; font-size: .7rem; }
+.workspace-sidebar .active-knowledge-base select { width: 100%; min-width: 0; max-width: none; min-height: 2.45rem; padding: .5rem .65rem; }
 .workspace-sidebar .knowledge-base-controls { margin-top: .8rem; }
 .workspace-sidebar .knowledge-base-create input { min-width: 0; font-size: .72rem; }
 .workspace-sidebar .knowledge-base-create .button { padding-inline: .6rem; }
@@ -196,10 +207,11 @@ code { color: #b9ceff; font-family: ui-monospace, SFMono-Regular, Consolas, mono
 .workspace-sidebar .dataset-note { margin-top: .7rem; padding: .55rem .6rem; font-size: .64rem; }
 .workspace-sidebar .session-status { margin-top: .55rem; font-size: .68rem; }
 .workspace-sidebar .document-library { margin-top: .8rem; padding-top: .75rem; border-top: 1px solid var(--line); }
-.document-library summary, .conversation-history summary { color: var(--muted-strong); font-size: .75rem; font-weight: 650; cursor: pointer; }
+.sidebar-section-summary { min-height: 2.7rem; display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .35rem .1rem .5rem; color: var(--muted-strong); list-style: none; cursor: pointer; }
+.sidebar-section-summary::-webkit-details-marker { display: none; }
+.sidebar-section-summary::marker { content: ""; }
 .document-library-list, .conversation-list { min-width: 0; }
 .conversation-history { min-width: 0; padding: .8rem 0 0; border-top: 1px solid var(--line); }
-.conversation-history summary { list-style-position: inside; }
 .conversation-history[hidden] { display: none; }
 .workspace-main { min-width: 0; min-height: 0; height: 100%; display: flex; flex-direction: column; overflow: hidden; }
 .workspace-view-heading { flex: 0 0 auto; min-height: 4.5rem; display: flex; align-items: center; padding: .85rem 1.5rem; border-bottom: 1px solid var(--line); }
@@ -415,8 +427,7 @@ textarea::placeholder { color: #657590; }
 @media (max-width: 760px) {
   .app-header { gap: .45rem; padding-inline: .65rem; }
   .app-header-brand, .app-header-actions { gap: .45rem; }
-  .app-header-context, .app-header-link, .app-header-home, .app-header-actions .mode-pill, .active-knowledge-base span, .brand-copy small { display: none; }
-  .active-knowledge-base select { width: min(10rem, 36vw); min-width: 0; max-width: none; }
+  .app-header-context, .app-header-link, .app-header-home, .app-header-actions .mode-pill, .brand-copy small { display: none; }
   .app-header-actions .button { min-height: 2.25rem; padding-inline: .65rem; }
   .workspace-layout { display: block; }
   .workspace-sidebar { position: absolute; z-index: 60; top: 0; bottom: 0; left: 0; width: min(21rem, 88vw); max-width: calc(100vw - 3rem); border-right: 1px solid var(--line-strong); background: #0a1224; box-shadow: 1rem 0 2.5rem rgba(0, 0, 0, .35); transform: translateX(-105%); opacity: 0; visibility: hidden; }

@@ -1,6 +1,8 @@
 # Application runtime.
 fastapi==0.165.0
 uvicorn==0.35.0
+Markdown>=3.8,<4
+bleach>=6.2,<7
 python-dotenv>=1.2.2,<2
 python-multipart==0.0.34
 PyMuPDF==1.26.3
