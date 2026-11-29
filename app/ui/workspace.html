@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=custom-instructions-1" />
+  <link rel="stylesheet" href="/static/styles.css?v=my-reports-1" />
 </head>
 <body>
   <header class="site-header">
@@ -58,6 +58,7 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7h11M16 4l3 3-3 3M16 17H5M8 14l-3 3 3 3"/></svg>
             Compare
           </button>
+          <button class="tab" data-tab="reports" role="tab" aria-selected="false">My Reports</button>
         </nav>
 
         <section id="chat" class="panel active" aria-label="Document chat">
@@ -172,6 +173,35 @@
             <article class="output-card"><span class="output-label">Comparison result</span><div id="compare-result" class="result-content" aria-live="polite">Choose two documents to start.</div></article>
           </div>
         </section>
+
+        <section id="reports" class="panel" aria-label="My Reports">
+          <div class="single-workflow">
+            <article class="tool-card reports-browser">
+              <h3>My Reports</h3>
+              <form id="report-search" class="report-search" aria-label="Find saved reports">
+                <label for="report-query">Document name</label>
+                <input id="report-query" type="search" maxlength="200" placeholder="Search by filename" />
+                <label for="report-workflow">Report type</label>
+                <select id="report-workflow">
+                  <option value="">All reports</option>
+                  <option value="analysis">Analysis &amp; Summary</option>
+                  <option value="compare">Compare</option>
+                </select>
+                <button class="button button-small button-secondary" type="submit">Search</button>
+              </form>
+              <p id="report-list-status" class="report-status" role="status"></p>
+              <ul id="report-list" class="report-list" aria-label="Saved reports"></ul>
+              <div id="report-pagination" class="review-actions" hidden>
+                <button id="report-previous" class="button button-small button-secondary" type="button" disabled>Previous</button>
+                <button id="report-next" class="button button-small button-secondary" type="button" disabled>Next</button>
+              </div>
+            </article>
+            <article class="output-card">
+              <span class="output-label">Report details</span>
+              <div id="saved-report" class="result-content" aria-live="polite">Select a saved report to open it.</div>
+            </article>
+          </div>
+        </section>
       </div>
   </main>
 
@@ -180,6 +210,6 @@
     <span id="processing-message"></span>
   </div>
 
-  <script src="/static/app.js?v=custom-instructions-1"></script>
+  <script src="/static/app.js?v=my-reports-1"></script>
 </body>
 </html>

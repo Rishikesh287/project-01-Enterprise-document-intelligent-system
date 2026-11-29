@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from time import perf_counter
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, Response
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, Response
 from starlette.concurrency import run_in_threadpool
 from structlog import get_logger
 
@@ -14,7 +14,7 @@ from app.utils.custom_logger import LOGGER_NAME
 from app.utils.langsmith_tracing import trace_operation
 from app.ai_module.schemas import (
     MAX_CUSTOM_INSTRUCTIONS, AskRequest, ChatResponse, CompareResponse, DocumentAnalysis, DocumentWorkflow,
-    InstructionDefaults, InstructionPreference, ResultReview, ReviewDecision,
+    InstructionDefaults, InstructionPreference, ResultReview, ReviewDecision, SavedReport, SavedReportPage,
 )
 from app.security import current_user, get_settings, require_session_id
 from app.ai_module.document_ingestion import read_upload, read_upload_bytes
@@ -58,6 +58,7 @@ User = Annotated[str, Depends(current_user)]
 Portal = Annotated[PortalService, Depends(get_portal)]
 Conf = Annotated[Settings, Depends(get_settings)]
 CustomInstructions = Annotated[str, Form(max_length=MAX_CUSTOM_INSTRUCTIONS)]
+RevisionOf = Annotated[str | None, Form(pattern=r"^[a-f0-9]{32}$")]
 
 
 @router.get("/health")
@@ -145,11 +146,11 @@ def general_chat_history(conversation_id: str, user: User, portal: Portal, respo
 @router.post("/analyze", response_model=DocumentAnalysis)
 async def analyze(
     file: UploadFile, user: User, portal: Portal, response: Response,
-    custom_instructions: CustomInstructions = "",
+    custom_instructions: CustomInstructions = "", revision_of: RevisionOf = None,
 ) -> DocumentAnalysis:
     with track_operation("document_analysis", "Document analysis"):
         upload = await read_upload_bytes(file, portal.analysis_settings)
-        result, review_id = await run_in_threadpool(portal.analyze_upload, user, upload, custom_instructions)
+        result, review_id = await run_in_threadpool(portal.analyze_upload, user, upload, custom_instructions, revision_of)
         response.headers["X-Review-ID"] = review_id
         response.headers["Cache-Control"] = "no-store"
         return result
@@ -158,13 +159,13 @@ async def analyze(
 @router.post("/compare", response_model=CompareResponse)
 async def compare(
     reference: UploadFile, actual: UploadFile, user: User, portal: Portal, response: Response,
-    custom_instructions: CustomInstructions = "",
+    custom_instructions: CustomInstructions = "", revision_of: RevisionOf = None,
 ) -> CompareResponse:
     with track_operation("document_compare", "Document comparison"):
         reference_upload = await read_upload_bytes(reference, portal.settings)
         actual_upload = await read_upload_bytes(actual, portal.settings)
         result, review_id = await run_in_threadpool(
-            portal.compare_upload, user, reference_upload, actual_upload, custom_instructions,
+            portal.compare_upload, user, reference_upload, actual_upload, custom_instructions, revision_of,
         )
         response.headers["X-Review-ID"] = review_id
         response.headers["Cache-Control"] = "no-store"
@@ -189,6 +190,24 @@ def save_instruction_default(
 def result_review(review_id: str, user: User, portal: Portal, response: Response) -> ResultReview:
     response.headers["Cache-Control"] = "no-store"
     return portal.result_reviews.get(review_id, user)
+
+
+@router.get("/reports", response_model=SavedReportPage)
+def list_reports(
+    user: User, portal: Portal, response: Response,
+    q: Annotated[str, Query(max_length=200)] = "",
+    workflow: DocumentWorkflow | None = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+) -> SavedReportPage:
+    response.headers["Cache-Control"] = "no-store"
+    return portal.result_reviews.list_reports(user, q, workflow, offset, limit)
+
+
+@router.get("/reports/{review_id}", response_model=SavedReport)
+def saved_report(review_id: str, user: User, portal: Portal, response: Response) -> SavedReport:
+    response.headers["Cache-Control"] = "no-store"
+    return portal.result_reviews.get_report(review_id, user)
 
 
 @router.put("/reviews/{review_id}", response_model=ResultReview)

@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from app.config.config import Settings
-from app.ai_module.schemas import AskRequest, ChatResponse, CompareResponse, DocumentAnalysis
+from app.ai_module.schemas import AskRequest, ChatResponse, CompareResponse, DocumentAnalysis, DocumentWorkflow
 from app.ai_module.document_chat import DocumentChatService
 from app.ai_module.document_chat_graph import build_document_chat_graph
 from app.ai_module.document_compare import DocumentCompareService
@@ -25,7 +25,7 @@ from app.services.session_storage import SessionManifest, SessionStorage, Stored
 
 
 def _document_result_key(
-    settings: Settings, user: str, version: int, *documents: tuple[str, bytes], custom_instructions: str = ""
+    settings: Settings, user: str, version: int, *documents: tuple[str, str], custom_instructions: str = ""
 ) -> tuple:
     models = {
         "google": (settings.google_chat_model,),
@@ -35,7 +35,7 @@ def _document_result_key(
     return (
         user, version, settings.llm_provider, models[settings.llm_provider],
         settings.max_upload_mb, settings.max_pages, settings.max_extracted_chars,
-        tuple((name, sha256(content).hexdigest()) for name, content in documents),
+        documents,
         sha256(custom_instructions.encode("utf-8")).hexdigest(),
     )
 
@@ -141,33 +141,53 @@ class PortalService:
     def compare(self, ref: ParsedDocument, updated: ParsedDocument, custom_instructions: str = ""):
         return self.document_compare.compare(ref, updated, custom_instructions)
 
-    def analyze_upload(self, user: str, upload: tuple[str, bytes], instructions: str) -> tuple[DocumentAnalysis, str]:
+    def _revision_instructions(
+        self, user: str, workflow: DocumentWorkflow, source_files: list[list[str]], review_id: str, instructions: str,
+    ) -> str:
+        note = self.result_reviews.revision_note(review_id, user, workflow, source_files)
+        if not instructions:
+            return note
+        return f"Original preferences:\n{instructions}\n\nLatest review instructions (take priority):\n{note}"
+
+    def analyze_upload(
+        self, user: str, upload: tuple[str, bytes], instructions: str, revision_of: str | None = None,
+    ) -> tuple[DocumentAnalysis, str]:
         name, content = upload
         instructions = instructions.strip()
         settings = self.analysis_settings
-        key = _document_result_key(settings, user, 1, upload, custom_instructions=instructions)
-        result = self.document_results.resolve(
-            "document_analysis", key, DocumentAnalysis,
-            lambda: self.analyze(parse_bytes(name, content, settings), instructions),
-        )
-        return result, self.result_reviews.create(user, "analysis")
+        digest = sha256(content).hexdigest()
+        source_files = [[name, digest]]
+
+        def generate(preferences: str) -> DocumentAnalysis:
+            return self.analyze(parse_bytes(name, content, settings), preferences)
+
+        if revision_of is not None:
+            result = generate(self._revision_instructions(user, "analysis", source_files, revision_of, instructions))
+        else:
+            key = _document_result_key(settings, user, 1, (name, digest), custom_instructions=instructions)
+            result = self.document_results.resolve(
+                "document_analysis", key, DocumentAnalysis, lambda: generate(instructions),
+            )
+        return result, self.result_reviews.create(user, "analysis", source_files, result, revision_of)
 
     def compare_upload(
-        self, user: str, reference: tuple[str, bytes], actual: tuple[str, bytes], instructions: str
+        self, user: str, reference: tuple[str, bytes], actual: tuple[str, bytes], instructions: str,
+        revision_of: str | None = None,
     ) -> tuple[CompareResponse, str]:
         instructions = instructions.strip()
-        key = _document_result_key(
-            self.settings, user, 1,
-            (Path(reference[0]).suffix.lower(), reference[1]),
-            (Path(actual[0]).suffix.lower(), actual[1]),
-            custom_instructions=instructions,
-        )
-        result = self.document_results.resolve(
-            "document_compare", key, CompareResponse,
-            lambda: self.compare(
-                parse_bytes(*reference, self.settings),
-                parse_bytes(*actual, self.settings),
-                instructions,
-            ),
-        )
-        return result, self.result_reviews.create(user, "compare")
+        source_files = [[name, sha256(content).hexdigest()] for name, content in (reference, actual)]
+
+        def generate(preferences: str) -> CompareResponse:
+            return self.compare(parse_bytes(*reference, self.settings), parse_bytes(*actual, self.settings), preferences)
+
+        if revision_of is not None:
+            result = generate(self._revision_instructions(user, "compare", source_files, revision_of, instructions))
+        else:
+            key = _document_result_key(
+                self.settings, user, 1, *((Path(name).suffix.lower(), digest) for name, digest in source_files),
+                custom_instructions=instructions,
+            )
+            result = self.document_results.resolve(
+                "document_compare", key, CompareResponse, lambda: generate(instructions),
+            )
+        return result, self.result_reviews.create(user, "compare", source_files, result, revision_of)

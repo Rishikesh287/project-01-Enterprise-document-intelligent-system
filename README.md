@@ -158,7 +158,7 @@ Each publisher branch downloads source files into the `raw/` prefix and writes v
 | Monitoring / Tracing Layer | ✅ | `structlog` JSONL logs, request IDs, and LangSmith traces. Infrastructure dashboards and alerts are pending. |
 | Evaluation Layer | ✅ | An offline Document Chat benchmark that checks factual accuracy, citations, missing evidence, and routing. |
 | Security Layer | ✅ | Login, password hashing, JWT support, session ownership, upload validation, and trace masking. |
-| Testing Layer | ✅ | Flake8, pytest, and a GitHub Actions workflow for pushes and pull requests. 37 tests passed locally. |
+| Testing Layer | ✅ | Flake8, pytest, and a GitHub Actions workflow for pushes and pull requests. 41 tests passed locally. |
 
 ### Feature Status
 
@@ -297,9 +297,15 @@ $env:LANGSMITH_TRACING_V2 = "false"
 
 Open **Custom instructions** in Analysis & Summary or Compare to set the language, emphasis, or level of detail for that run. Choose **Save as my default** to prefill that workflow for your account. Clear the field and save it to reset the default. Changing the instructions creates a separate cache entry. Document evidence rules and response validation still apply.
 
+## My Reports
+
+Open **My Reports** in the workspace to find saved summaries and comparisons for your account. Search by either filename, filter by report type, and open a result to see its review status and note. A revision links to its previous version. The app saves reports from successful runs, including cached runs, and opens them without calling the model again. Review-only records from earlier versions retain their decision details.
+
 ## Human review
 
-Analysis and Compare results start as pending review. Choose **Approve** to accept a result or **Request changes** with a note explaining what needs revision. EDIS saves the review status and note for the user who generated the result. API clients can retrieve the decision using `GET /api/reviews/{review_id}` and the `X-Review-ID` header from the original result.
+Analysis and Compare results start as pending review. Choose **Approve** to accept a result. For a revision, enter a note and choose **Request changes**. EDIS saves the note and immediately generates a fresh result using the original files. The latest review note takes priority over the original custom instructions. Each revision has its own pending review and links to the previous review.
+
+API clients can retrieve the review using `GET /api/reviews/{review_id}` and the `X-Review-ID` header from the original result. To generate a revision, save a `changes_requested` decision and include `revision_of` with the original files in the next Analysis or Compare request.
 
 ## Evaluation
 

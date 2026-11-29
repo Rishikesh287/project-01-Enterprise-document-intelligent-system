@@ -347,13 +347,13 @@ function resultList(title, items, ordered = false, collapsible = false) {
   return section;
 }
 
-function addResultReview(output, reviewId) {
+function addResultReview(output, reviewId, run) {
   const panel = resultNode('section', 'result-section review-panel');
   const label = resultNode('label', null, 'Review note');
   const note = resultNode('textarea');
   note.rows = 2;
   note.maxLength = 2000;
-  note.placeholder = 'Required when requesting changes';
+  note.placeholder = 'Describe how the result should change';
   label.append(note);
 
   const approve = resultNode('button', 'button button-small button-primary', 'Approve');
@@ -374,8 +374,10 @@ function addResultReview(output, reviewId) {
     }
 
     approve.disabled = requestChanges.disabled = note.disabled = true;
+    processing(run.buttonId, true, 'Saving review');
     status.dataset.error = 'false';
     status.textContent = 'Saving review…';
+    let changesSaved = false;
     try {
       const review = await request(`/api/reviews/${reviewId}`, {
         method: 'PUT',
@@ -383,11 +385,21 @@ function addResultReview(output, reviewId) {
         body: JSON.stringify({ status: decision, note: text }),
       });
       note.value = review.note;
-      status.textContent = review.status === 'approved' ? 'Approved' : 'Changes requested';
+      if (review.status === 'changes_requested') {
+        changesSaved = true;
+        status.textContent = 'Changes saved. Generating revised result…';
+        processing(run.buttonId, true, 'Generating revised result');
+        await generateDocumentResult(run, reviewId);
+      } else {
+        status.textContent = 'Approved';
+      }
     } catch (error) {
       status.dataset.error = 'true';
-      status.textContent = `Could not save review: ${error.message}`;
+      status.textContent = changesSaved
+        ? `Changes saved. Could not generate the revised result: ${error.message} Click Request changes to retry.`
+        : `Could not save review: ${error.message}`;
     } finally {
+      processing(run.buttonId, false);
       approve.disabled = requestChanges.disabled = note.disabled = false;
     }
   }
@@ -398,7 +410,17 @@ function addResultReview(output, reviewId) {
   output.append(panel);
 }
 
-function renderAnalysis(result, filename) {
+async function generateDocumentResult(run, revisionOf = null) {
+  const body = new FormData();
+  for (const [field, file] of run.files) body.append(field, file);
+  body.append('custom_instructions', run.instructions);
+  if (revisionOf) body.append('revision_of', revisionOf);
+  const { data, headers } = await request(run.url, { method: 'POST', body }, { includeHeaders: true });
+  run.render(data);
+  addResultReview($(run.outputId), headers.get('X-Review-ID'), run);
+}
+
+function renderAnalysis(result, filename, output = $('analyze-result')) {
   const title = resultNode('h3', 'result-title', result.title || filename);
   const summary = resultNode('section');
   summary.append(
@@ -415,18 +437,17 @@ function renderAnalysis(result, filename) {
     topics.append(resultNode('p', 'result-text', 'No topics returned.'));
   }
   const coverage = /\.pdf$/i.test(filename) ? ['PDF pages', result.page_count] : ['Format', 'Unpaginated'];
-  $('analyze-result').replaceChildren(
+  output.replaceChildren(
     title, resultMeta([['Language', result.language || 'Unknown'], coverage]), summary, topics
   );
 }
 
-function renderComparison(result, referenceName, actualName) {
+function renderComparison(result, referenceName, actualName, output = $('compare-result')) {
   const files = resultNode('div', 'compare-files');
   files.append(
     resultNode('span', null, `Reference: ${referenceName}`),
     resultNode('span', null, `Second document: ${actualName}`)
   );
-  const output = $('compare-result');
   if (result.comparison_kind === 'sections' && result.overview) {
     const { overview, differences, similarities } = result.overview;
     output.replaceChildren(
@@ -530,12 +551,11 @@ $('analyze-btn').addEventListener('click', async () => {
   show('analyze-result', 'Generating your summary. Large files can take several minutes.');
   try {
     await instructionDefaultsReady;
-    const body = new FormData();
-    body.append('file', file);
-    body.append('custom_instructions', $('analysis-instructions').value.trim());
-    const { data, headers } = await request('/api/analyze', { method: 'POST', body }, { includeHeaders: true });
-    renderAnalysis(data, file.name);
-    addResultReview($('analyze-result'), headers.get('X-Review-ID'));
+    await generateDocumentResult({
+      url: '/api/analyze', outputId: 'analyze-result', buttonId: 'analyze-btn',
+      files: [['file', file]], instructions: $('analysis-instructions').value.trim(),
+      render: data => renderAnalysis(data, file.name),
+    });
   }
   catch(e) { show('analyze-result', `Error: ${e.message}`); }
   finally { processing('analyze-btn', false); }
@@ -547,14 +567,113 @@ $('compare-btn').addEventListener('click', async () => {
   show('compare-result', 'Comparing documents. Large files can take several minutes.');
   try {
     await instructionDefaultsReady;
-    const body = new FormData();
-    body.append('reference', a);
-    body.append('actual', b);
-    body.append('custom_instructions', $('compare-instructions').value.trim());
-    const { data, headers } = await request('/api/compare', { method: 'POST', body }, { includeHeaders: true });
-    renderComparison(data, a.name, b.name);
-    addResultReview($('compare-result'), headers.get('X-Review-ID'));
+    await generateDocumentResult({
+      url: '/api/compare', outputId: 'compare-result', buttonId: 'compare-btn',
+      files: [['reference', a], ['actual', b]], instructions: $('compare-instructions').value.trim(),
+      render: data => renderComparison(data, a.name, b.name),
+    });
   }
   catch(e) { show('compare-result', `Error: ${e.message}`); }
   finally { processing('compare-btn', false); }
 });
+
+const reportsPageSize = 20;
+const reportStatusLabels = {
+  pending: 'Pending review', approved: 'Approved', changes_requested: 'Changes requested',
+};
+const reportWorkflowLabels = { analysis: 'Analysis & Summary', compare: 'Compare' };
+let reportOffset = 0;
+let nextReportOffset = null;
+let reportListRequest = 0;
+let reportDetailRequest = 0;
+let reportFilters = new URLSearchParams();
+
+function reportListEntry(report) {
+  const item = resultNode('li');
+  const button = resultNode('button', 'button button-secondary report-list-entry');
+  button.type = 'button';
+  const details = [reportWorkflowLabels[report.workflow], reportStatusLabels[report.status], new Date(report.created_at).toLocaleString()];
+  if (report.revises_review_id) details.push('Revision');
+  button.append(resultNode('strong', null, report.filenames.join(' / ')), resultNode('span', null, details.join(' · ')));
+  button.addEventListener('click', () => openSavedReport(report.review_id));
+  item.append(button);
+  return item;
+}
+
+function searchReports() {
+  const query = $('report-query').value.trim();
+  const workflow = $('report-workflow').value;
+  reportFilters = new URLSearchParams();
+  if (query) reportFilters.set('q', query);
+  if (workflow) reportFilters.set('workflow', workflow);
+  return loadReports();
+}
+
+async function loadReports(offset = 0) {
+  const pending = ++reportListRequest;
+  const params = new URLSearchParams(reportFilters);
+  params.set('offset', offset);
+  params.set('limit', reportsPageSize);
+  show('report-list-status', 'Loading reports…');
+  $('report-list').replaceChildren();
+  $('report-pagination').hidden = true;
+  try {
+    const { reports, next_offset: next } = await request(`/api/reports?${params}`);
+    if (pending !== reportListRequest) return;
+    reportOffset = offset;
+    nextReportOffset = next;
+    $('report-list').replaceChildren(...reports.map(reportListEntry));
+    const emptyMessage = reportFilters.size ? 'No saved reports match.' : 'No saved reports yet.';
+    show('report-list-status', reports.length ? '' : emptyMessage);
+    $('report-previous').disabled = offset === 0;
+    $('report-next').disabled = next === null;
+    $('report-pagination').hidden = offset === 0 && next === null;
+  } catch (error) {
+    if (pending === reportListRequest) show('report-list-status', `Could not load reports: ${error.message}`);
+  }
+}
+
+async function openSavedReport(reviewId) {
+  const pending = ++reportDetailRequest;
+  const output = $('saved-report');
+  show('saved-report', 'Opening report…');
+  try {
+    const report = await request(`/api/reports/${reviewId}`);
+    if (pending !== reportDetailRequest) return;
+    const [first, second] = report.filenames;
+    if (report.workflow === 'analysis') renderAnalysis(report.result, first, output);
+    else renderComparison(report.result, first, second, output);
+
+    const metadata = [
+      ['Generated', new Date(report.created_at).toLocaleString()],
+      ['Review status', reportStatusLabels[report.status]],
+    ];
+    if (report.workflow === 'analysis') metadata.unshift(['Document', first]);
+    if (report.reviewed_at) metadata.push(['Reviewed', new Date(report.reviewed_at).toLocaleString()]);
+    output.prepend(resultMeta(metadata));
+    if (report.note) {
+      const note = resultNode('section', 'result-section');
+      note.append(resultNode('h4', null, 'Review note'), resultNode('p', 'result-text', report.note));
+      output.append(note);
+    }
+    if (report.revises_review_id) {
+      const previous = resultNode('button', 'button button-small button-secondary', 'Open previous version');
+      previous.type = 'button';
+      previous.addEventListener('click', () => openSavedReport(report.revises_review_id));
+      output.append(previous);
+    }
+  } catch (error) {
+    if (pending === reportDetailRequest) show('saved-report', `Could not open report: ${error.message}`);
+  }
+}
+
+$('report-search').addEventListener('submit', event => {
+  event.preventDefault();
+  searchReports();
+});
+$('report-previous').addEventListener('click', () => loadReports(Math.max(0, reportOffset - reportsPageSize)));
+$('report-next').addEventListener('click', () => {
+  if (nextReportOffset !== null) loadReports(nextReportOffset);
+});
+workspaceTabs.find(tab => tab.dataset.tab === 'reports')?.addEventListener('click', searchReports);
+if (initialTab === 'reports') searchReports();

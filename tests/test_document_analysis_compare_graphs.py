@@ -13,6 +13,7 @@ from app.api.routes import router
 from app.config.config import Settings
 from app.security import current_user
 from app.services.document_workflows import PortalService
+from app.services.session_storage import SessionStorage
 
 
 @pytest.fixture
@@ -31,6 +32,125 @@ def pdf_upload(name, pages):
         for text in pages:
             document.new_page().insert_text((50, 50), text)
         return name, document.tobytes(), "application/pdf"
+
+
+@pytest.mark.parametrize("workflow", ["analysis", "compare"])
+def test_changes_request_regenerates_with_saved_note_and_original_files(document_api, monkeypatch, workflow):
+    client, analysis = document_api
+    app = client.app
+    prompts = []
+
+    def owner(request: Request) -> str:
+        return request.headers.get("X-Test-Owner", "owner")
+
+    def respond(prompt):
+        messages = [message.content for message in prompt.to_messages()]
+        prompts.append(messages)
+        answer = "Revised result" if "Focus on deadlines." in messages[1] else "Original result"
+        if workflow == "analysis":
+            return json.dumps({"title": "Report", "summary": answer, "keywords": [], "language": "en"})
+        return answer
+
+    monkeypatch.setitem(app.dependency_overrides, current_user, owner)
+    monkeypatch.setattr(analysis, "analysis_model", lambda: RunnableLambda(respond))
+    if workflow == "analysis":
+        endpoint = "/api/analyze"
+        files = {"file": ("report.txt", "Report deadline", "text/plain")}
+    else:
+        endpoint = "/api/compare"
+        files = {"reference": ("old.txt", "Old deadline"), "actual": ("new.txt", "New deadline")}
+
+    options = {"custom_instructions": "Use concise language."}
+    original = client.post(endpoint, files=files, data=options)
+    assert original.status_code == 200, original.text
+    original_review_id = original.headers["X-Review-ID"]
+    review_url = f"/api/reviews/{original_review_id}"
+    revision = {**options, "revision_of": original_review_id}
+    assert client.post(endpoint, files=files, data=revision).status_code == 409
+
+    decision = client.put(review_url, json={"status": "changes_requested", "note": "Focus on deadlines."})
+    assert decision.status_code == 200
+    assert client.post(endpoint, files=files, data=revision, headers={"X-Test-Owner": "other"}).status_code == 404
+    different_files = {**files, next(iter(files)): ("changed.txt", "Other document")}
+    assert client.post(endpoint, files=different_files, data=revision).status_code == 409
+    assert len(prompts) == 1
+
+    revised = client.post(endpoint, files=files, data=revision)
+    assert revised.status_code == 200, revised.text
+    assert "Revised result" in revised.text
+    assert "Use concise language." in prompts[-1][1]
+    assert "Latest review instructions (take priority):\nFocus on deadlines." in prompts[-1][1]
+    revised_review = client.get(f"/api/reviews/{revised.headers['X-Review-ID']}").json()
+    assert revised_review["status"] == "pending"
+    assert revised_review["revises_review_id"] == original_review_id
+    assert client.get(review_url).json()["status"] == "changes_requested"
+    saved_revision = client.get(f"/api/reports/{revised.headers['X-Review-ID']}").json()
+    assert saved_revision["result"] == revised.json()
+    assert saved_revision["revises_review_id"] == original_review_id
+
+    retried = client.post(endpoint, files=files, data=revision)
+    assert retried.status_code == 200
+    assert len(prompts) == 3
+
+
+def test_saved_reports_survive_restart_and_are_searchable_by_owner(document_api, monkeypatch):
+    client, analysis = document_api
+    app = client.app
+
+    def owner(request: Request) -> str:
+        return request.headers.get("X-Test-Owner", "owner")
+
+    def respond(prompt):
+        if prompt.to_messages()[0].content.startswith("Explain material differences"):
+            return "The deadline changed."
+        return json.dumps({"title": "Travel report", "summary": "Travel deadlines", "keywords": [], "language": "en"})
+
+    monkeypatch.setitem(app.dependency_overrides, current_user, owner)
+    monkeypatch.setattr(analysis, "analysis_model", lambda: RunnableLambda(respond))
+    analysis_result = client.post("/api/analyze", files={"file": ("Travel.txt", "Deadline 20 days")})
+    comparison_result = client.post("/api/compare", files={
+        "reference": ("Travel.txt", "Deadline 20 days"), "actual": ("Updated Policy.txt", "Deadline 30 days"),
+    })
+    assert analysis_result.status_code == comparison_result.status_code == 200
+    analysis_id = analysis_result.headers["X-Review-ID"]
+    comparison_id = comparison_result.headers["X-Review-ID"]
+    assert client.put(f"/api/reviews/{analysis_id}", json={"status": "approved", "note": "Reviewed"}).status_code == 200
+
+    app.state.portal = PortalService(app.state.settings)
+    page = client.get("/api/reports", params={"q": "TRAVEL", "limit": 1})
+    assert page.status_code == 200
+    assert page.headers["Cache-Control"] == "no-store"
+    assert [report["review_id"] for report in page.json()["reports"]] == [comparison_id]
+    assert page.json()["next_offset"] == 1
+    second = client.get("/api/reports", params={"q": "travel", "offset": 1, "limit": 1}).json()
+    assert [report["review_id"] for report in second["reports"]] == [analysis_id]
+    assert second["next_offset"] is None
+    assert second["reports"][0]["status"] == "approved"
+    assert "result" not in second["reports"][0]
+    assert client.get("/api/reports", params={"workflow": "analysis", "q": "updated policy"}).json()["reports"] == []
+    assert client.get("/api/reports", params={"workflow": "compare", "q": "updated policy"}).json()["reports"][0]["review_id"] == comparison_id
+
+    saved = client.get(f"/api/reports/{analysis_id}")
+    assert saved.headers["Cache-Control"] == "no-store"
+    assert saved.json()["result"] == analysis_result.json()
+    assert saved.json()["note"] == "Reviewed"
+    assert client.get(f"/api/reports/{comparison_id}").json()["result"] == comparison_result.json()
+    assert {"owner", "source_files"}.isdisjoint(saved.json())
+    another_user = {"X-Test-Owner": "another-user"}
+    assert client.get("/api/reports", headers=another_user).json()["reports"] == []
+    assert client.get(f"/api/reports/{analysis_id}", headers=another_user).status_code == 404
+
+
+def test_old_review_records_remain_accessible_without_a_saved_report(document_api):
+    client, _ = document_api
+    portal = client.app.state.portal
+    review_id = "d" * 32
+    SessionStorage.write_json(portal.result_reviews.root / f"{review_id}.json", {
+        "review_id": review_id, "workflow": "analysis", "owner": "local-user", "created_at": "2026-11-28T12:00:00Z",
+    })
+    assert client.get("/api/reports").json()["reports"] == []
+    assert client.get(f"/api/reports/{review_id}").status_code == 404
+    assert client.put(f"/api/reviews/{review_id}", json={"status": "approved"}).status_code == 200
 
 
 @pytest.mark.parametrize("workflow", ["analysis", "compare_text", "compare_pdf"])

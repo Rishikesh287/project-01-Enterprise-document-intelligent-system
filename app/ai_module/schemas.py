@@ -91,3 +91,17 @@ class ResultReview(BaseModel):
     note: str = ""
     created_at: str
     reviewed_at: str | None = None
+    revises_review_id: str | None = None
+
+
+class SavedReportInfo(ResultReview):
+    filenames: list[str]
+
+
+class SavedReport(SavedReportInfo):
+    result: DocumentAnalysis | CompareResponse
+
+
+class SavedReportPage(BaseModel):
+    reports: list[SavedReportInfo]
+    next_offset: int | None
