@@ -1,5 +1,6 @@
 import json
 from threading import Barrier
+from time import monotonic, sleep
 
 import fitz
 import httpx
@@ -24,7 +25,24 @@ def document_api(tmp_path):
     app.state.portal = PortalService(settings)
     app.include_router(router)
     with TestClient(app) as client:
-        yield client, app.state.portal.document_analysis
+        try:
+            yield client, app.state.portal.document_analysis
+        finally:
+            app.state.portal.jobs.shutdown()
+
+
+def completed_job(client, response):
+    assert response.status_code == 202, response.text
+    location = response.headers["Location"]
+    deadline = monotonic() + 5
+    while monotonic() < deadline:
+        status = client.get(location).json()
+        if status["status"] in ("succeeded", "failed"):
+            assert status["status"] == "succeeded", status
+            assert status["review_id"]
+            return status["result"]
+        sleep(0.01)
+    pytest.fail("Background job did not finish")
 
 
 def pdf_upload(name, pages):
@@ -311,9 +329,9 @@ def test_long_analysis_splits_rejected_sections_and_merges_in_document_order(doc
     text = "A" * 16_000 + "B" * 16_000 + "C" * 4_000
     response = client.post("/api/analyze", data={"custom_instructions": instructions}, files={"file": ("report.txt", text, "text/plain")})
 
-    assert response.status_code == 200, response.text
-    assert response.json()["summary"] == "Combined summary"
-    assert response.json()["page_count"] == 1
+    result = completed_job(client, response)
+    assert result["summary"] == "Combined summary"
+    assert result["page_count"] == 1
     assert oversize_payloads == [16_000, 16_000]
     assert final_payloads[0].endswith("A\n\nA\n\nB\n\nB\n\nC")
 
@@ -349,8 +367,7 @@ def test_compare_long_text_documents_combines_both_section_summaries(document_ap
         "reference": ("old.txt", "A" * 8_000, "text/plain"),
         "actual": ("new.txt", "B" * 8_000, "text/plain"),
     })
-    assert response.status_code == 200, response.text
-    result = response.json()
+    result = completed_job(client, response)
     assert result["comparison_kind"] == "sections"
     assert result["overview"]["differences"] == ["Terms changed."]
     assert result["reference_sections"] == ["A summary"]

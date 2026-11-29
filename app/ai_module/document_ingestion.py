@@ -10,6 +10,7 @@ import zipfile
 from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
+from threading import Lock
 from typing import Protocol
 
 
@@ -21,6 +22,7 @@ from app.utils.custom_logger import LOGGER_NAME
 
 SUPPORTED = {".pdf", ".docx", ".txt"}
 LOCAL_EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
+PDF_PARSE_LOCK = Lock()
 logger = get_logger(LOGGER_NAME)
 
 
@@ -166,11 +168,6 @@ async def read_upload_bytes(upload: UploadFile, settings: Settings) -> tuple[str
     return name, raw
 
 
-async def read_upload(upload: UploadFile, settings: Settings) -> ParsedDocument:
-    name, raw = await read_upload_bytes(upload, settings)
-    return parse_bytes(name, raw, settings)
-
-
 def validate_file_type(name: str, content: bytes) -> str:
     extension = Path(name).suffix.lower()
     if extension not in SUPPORTED:
@@ -192,12 +189,20 @@ def parse_bytes(filename: str, content: bytes, settings: Settings) -> ParsedDocu
             if not content.startswith(b"%PDF-"):
                 raise HTTPException(422, "The file does not have a valid PDF header.")
             import fitz
-            with fitz.open(stream=content, filetype="pdf") as pdf:
+            # PyMuPDF does not support concurrent use from multiple threads.
+            with PDF_PARSE_LOCK, fitz.open(stream=content, filetype="pdf") as pdf:
                 if pdf.is_encrypted:
                     raise HTTPException(422, "Password-protected PDFs are not supported.")
                 if len(pdf) > settings.max_pages:
                     raise HTTPException(status_code=413, detail="Too many PDF pages")
-                pages = [Page(i + 1, (page.get_text("text") or "").strip()) for i, page in enumerate(pdf)]
+                pages = []
+                extracted_chars = 0
+                for number, page in enumerate(pdf, start=1):
+                    text = (page.get_text("text") or "").strip()
+                    extracted_chars += len(text)
+                    if extracted_chars > settings.max_extracted_chars:
+                        raise HTTPException(413, f"Extracted text exceeds {settings.max_extracted_chars:,} characters")
+                    pages.append(Page(number, text))
         elif extension == ".docx":
             if not zipfile.is_zipfile(io.BytesIO(content)):
                 raise HTTPException(422, "The file is not a valid DOCX archive.")

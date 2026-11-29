@@ -27,6 +27,14 @@ async function request(url, options = {}, { includeHeaders = false } = {}) {
   }
   return includeHeaders ? { data, headers: response.headers } : data;
 }
+async function waitForJob(jobId) {
+  while (true) {
+    const job = await request(`/api/jobs/${jobId}`);
+    if (job.status === 'succeeded') return job;
+    if (job.status === 'failed') throw new Error(job.detail);
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+}
 function show(id, value) { $(id).textContent = typeof value === 'string' ? value : JSON.stringify(value, null, 2); }
 function busy(id, state) { $(id).disabled = state; }
 function processing(id, state, label = operationLabels[id]) {
@@ -77,7 +85,8 @@ $('upload-btn').addEventListener('click', async () => {
     const session = await request('/api/sessions', { method: 'POST' });
     const body = new FormData();
     [...files].forEach(file => body.append('files', file));
-    const result = await request(`/api/sessions/${session.session_id}/documents`, { method: 'POST', body });
+    const started = await request(`/api/sessions/${session.session_id}/documents`, { method: 'POST', body });
+    const result = started.job_id ? (await waitForJob(started.job_id)).result : started;
     activateSession(session.session_id);
     show('session-status', `Uploaded and indexed ${result.added_documents} documents / ${result.added_chunks} chunks.`);
   } catch (e) { showIndexError(e); }
@@ -95,7 +104,8 @@ $('dataset-btn').addEventListener('click', async () => {
     }
     show('session-status', 'Loading and indexing the server dataset…');
     const session = await request('/api/sessions', { method: 'POST' });
-    const result = await request(`/api/sessions/${session.session_id}/dataset`, { method: 'POST' });
+    const started = await request(`/api/sessions/${session.session_id}/dataset`, { method: 'POST' });
+    const result = started.job_id ? (await waitForJob(started.job_id)).result : started;
     activateSession(session.session_id);
     const skipped = result.skipped_files.length ? ` ${result.skipped_files.length} files skipped.` : '';
     show('session-status', `Dataset ready: ${result.added_documents} documents / ${result.added_chunks} chunks indexed.${skipped}`);
@@ -414,10 +424,12 @@ async function generateDocumentResult(run, revisionOf = null) {
   const body = new FormData();
   for (const [field, file] of run.files) body.append(field, file);
   body.append('custom_instructions', run.instructions);
+  body.append('background', 'true');
   if (revisionOf) body.append('revision_of', revisionOf);
   const { data, headers } = await request(run.url, { method: 'POST', body }, { includeHeaders: true });
-  run.render(data);
-  addResultReview($(run.outputId), headers.get('X-Review-ID'), run);
+  const done = data.job_id ? await waitForJob(data.job_id) : { result: data, review_id: headers.get('X-Review-ID') };
+  run.render(done.result);
+  addResultReview($(run.outputId), done.review_id, run);
 }
 
 function renderAnalysis(result, filename, output = $('analyze-result')) {

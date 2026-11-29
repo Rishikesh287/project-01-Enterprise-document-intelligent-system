@@ -35,6 +35,7 @@ def login_response(request: Request, accounts: AccountStore, owner: str) -> Resp
 def signup(
     request: Request, accounts: Accounts, username: Annotated[str, Form()], password: Annotated[str, Form()],
 ) -> Response:
+    request.app.state.portal.request_limits.auth(request.client.host if request.client else "unknown")
     username = username.strip().lower()
     if not USERNAME.fullmatch(username):
         raise HTTPException(422, "Use 3–32 letters, numbers, underscores or hyphens for your username.")
@@ -50,6 +51,7 @@ def signup(
 def login(
     request: Request, accounts: Accounts, username: Annotated[str, Form()], password: Annotated[str, Form()],
 ) -> Response:
+    request.app.state.portal.request_limits.auth(request.client.host if request.client else "unknown")
     username = username.strip().lower()
     owner = accounts.verify(username, password) if USERNAME.fullmatch(username) and 15 <= len(password) <= 128 else None
     if owner is None:

@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import math
 import operator
-import time
 from typing import Annotated, Literal, TypedDict
 
 from fastapi import HTTPException
-from groq import APIStatusError, RateLimitError
 from langchain_core.exceptions import OutputParserException
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.runnables import Runnable
@@ -23,6 +20,7 @@ from app.ai_module.prompt_manager import PromptManager
 from app.ai_module.schemas import DocumentAnalysis
 from app.config.config import Settings
 from app.utils.custom_logger import LOGGER_NAME
+from app.utils.provider_errors import is_provider_input_too_large
 
 ANALYSIS_BATCH_CHARS = 16_000
 FINAL_SUMMARY_CHARS = 8_000
@@ -65,11 +63,11 @@ class DocumentAnalysisService:
         }
         try:
             raw = self._analyze_text(text, final_chain, model, inputs, custom_instructions)
-        except APIStatusError as exc:
-            if exc.status_code != 413:
+        except Exception as exc:
+            if not is_provider_input_too_large(exc):
                 raise
             raise HTTPException(
-                413, "Groq rejected the analysis input at its current token limit. Try a shorter document."
+                413, "The input exceeded the model provider's size limit. Try a shorter document."
             ) from None
         if not isinstance(raw, dict):
             raise OutputParserException("Expected an analysis JSON object.")
@@ -86,8 +84,8 @@ class DocumentAnalysisService:
             try:
                 logger.info("document_analysis_direct", message="The document fits in one request. Generating its summary.")
                 return self.invoke_model(final_chain, {**inputs, "text": text})
-            except APIStatusError as exc:
-                if exc.status_code != 413:
+            except Exception as exc:
+                if not is_provider_input_too_large(exc):
                     raise
                 batch_size = max(1, len(text) // 2)
 
@@ -136,8 +134,8 @@ class DocumentAnalysisService:
         combined = self._combine_summaries(summaries, chain)
         try:
             result = self.invoke_model(state["final_chain"], {**state["inputs"], "text": combined})
-        except APIStatusError as exc:
-            if exc.status_code != 413:
+        except Exception as exc:
+            if not is_provider_input_too_large(exc):
                 raise
             shorter = self._summarize(combined, chain)
             result = self.invoke_model(state["final_chain"], {**state["inputs"], "text": shorter})
@@ -174,8 +172,8 @@ class DocumentAnalysisService:
     def _summarize(self, text: str, chain) -> str:
         try:
             summary = self.invoke_model(chain, {"text": text}).strip()
-        except APIStatusError as exc:
-            if exc.status_code != 413 or len(text) <= 512:
+        except Exception as exc:
+            if not is_provider_input_too_large(exc) or len(text) <= 512:
                 raise
             logger.info(
                 "document_analysis_section_split",
@@ -208,20 +206,4 @@ class DocumentAnalysisService:
 
     @staticmethod
     def invoke_model(chain, payload):
-        for attempt in range(3):
-            try:
-                return chain.invoke(payload)
-            except RateLimitError as exc:
-                retry_after = exc.response.headers.get("retry-after", "60")
-                try:
-                    delay = float(retry_after)
-                except ValueError:
-                    delay = 60
-                if attempt == 2 or not math.isfinite(delay) or delay > 60:
-                    raise HTTPException(429, "Groq rate limit reached. Try again after the quota resets.") from None
-                delay = max(1, delay)
-                logger.info(
-                    "document_analysis_rate_retry", message="Groq rate limit reached. Waiting before retrying.",
-                    wait_seconds=delay, attempt=attempt + 1,
-                )
-                time.sleep(delay)
+        return chain.invoke(payload)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from math import isfinite
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -37,9 +38,19 @@ class Settings:
     max_upload_mb: int = 15
     max_pages: int = 100
     max_extracted_chars: int = 500_000
-    max_analysis_file_mb: int = 50
-    max_analysis_pages: int = 1000
-    max_analysis_extracted_chars: int = 5_000_000
+    max_analysis_file_mb: int = 15
+    max_analysis_pages: int = 150
+    max_analysis_extracted_chars: int = 500_000
+    requests_per_minute: int = 30
+    requests_per_day: int = 100
+    auth_attempts_per_minute: int = 10
+    background_job_bytes: int = 16_000
+    max_background_jobs_per_user: int = 2
+    retrieval_min_similarity: float = 0.35
+    retrieval_candidate_multiplier: int = 3
+    model_temperature: float = 0.0
+    model_timeout_seconds: int = 30
+    model_max_retries: int = 1
     max_files_per_request: int = 5
     max_dataset_files: int = 100
     max_dataset_file_mb: int = 50
@@ -99,6 +110,16 @@ class Settings:
             max_analysis_extracted_chars=int(
                 os.getenv("MAX_ANALYSIS_EXTRACTED_CHARS", str(cls.max_analysis_extracted_chars))
             ),
+            requests_per_minute=int(os.getenv("REQUESTS_PER_MINUTE", str(cls.requests_per_minute))),
+            requests_per_day=int(os.getenv("REQUESTS_PER_DAY", str(cls.requests_per_day))),
+            auth_attempts_per_minute=int(os.getenv("AUTH_ATTEMPTS_PER_MINUTE", str(cls.auth_attempts_per_minute))),
+            background_job_bytes=int(os.getenv("BACKGROUND_JOB_BYTES", str(cls.background_job_bytes))),
+            max_background_jobs_per_user=int(os.getenv("MAX_BACKGROUND_JOBS_PER_USER", str(cls.max_background_jobs_per_user))),
+            retrieval_min_similarity=float(os.getenv("RETRIEVAL_MIN_SIMILARITY", str(cls.retrieval_min_similarity))),
+            retrieval_candidate_multiplier=int(os.getenv("RETRIEVAL_CANDIDATE_MULTIPLIER", str(cls.retrieval_candidate_multiplier))),
+            model_temperature=float(os.getenv("MODEL_TEMPERATURE", str(cls.model_temperature))),
+            model_timeout_seconds=int(os.getenv("MODEL_TIMEOUT_SECONDS", str(cls.model_timeout_seconds))),
+            model_max_retries=int(os.getenv("MODEL_MAX_RETRIES", str(cls.model_max_retries))),
             max_files_per_request=int(os.getenv("MAX_FILES_PER_REQUEST", str(cls.max_files_per_request))),
             max_dataset_files=int(os.getenv("MAX_DATASET_FILES", str(cls.max_dataset_files))),
             max_dataset_file_mb=int(os.getenv("MAX_DATASET_FILE_MB", str(cls.max_dataset_file_mb))),
@@ -156,6 +177,13 @@ class Settings:
         )
         if any(value < 1 for value in limits):
             raise ValueError("Upload limits must be positive")
+        if min(self.requests_per_minute, self.requests_per_day, self.auth_attempts_per_minute,
+               self.background_job_bytes, self.max_background_jobs_per_user, self.model_timeout_seconds) < 1:
+            raise ValueError("Rate, quota, background job and timeout limits must be positive")
+        if not 0 <= self.retrieval_min_similarity <= 1 or not 1 <= self.retrieval_candidate_multiplier <= 10:
+            raise ValueError("Retrieval similarity must be 0 to 1 and candidate multiplier 1 to 10")
+        if not isfinite(self.model_temperature) or not 0 <= self.model_temperature <= 1 or not 0 <= self.model_max_retries <= 3:
+            raise ValueError("Model temperature must be 0 to 1 and model retries 0 to 3")
         if not 1 <= self.chunk_overlap < self.chunk_size:
             raise ValueError("CHUNK_OVERLAP must be >= 1 and < CHUNK_SIZE")
         if "*" in self.cors_origins:

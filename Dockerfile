@@ -14,13 +14,14 @@ RUN apt-get update \
 COPY requirements.txt ./
 RUN python -m pip install --no-cache-dir -r requirements.txt
 
-COPY --exclude=__pycache__ --exclude=**/__pycache__ --exclude=**/*.pyc app/ ./app/
+COPY app/ ./app/
 COPY documents/ ./documents/
 
 RUN groupadd --gid 10001 edis \
     && useradd --uid 10001 --gid edis --create-home edis \
     && install -d -o edis -g edis /app/output /app/logs
 
+VOLUME ["/app/output"]
 USER edis
 EXPOSE 8080
 

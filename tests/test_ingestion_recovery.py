@@ -1,4 +1,5 @@
 from hashlib import sha256
+from datetime import datetime
 from unittest.mock import patch
 
 import chromadb
@@ -36,7 +37,8 @@ def index(tmp_path, monkeypatch):
     try:
         yield portal, store, sid, chroma
     finally:
-        portal.index.delete_session(sid, "owner")
+        if store.path(sid).exists():
+            portal.index.delete_session(sid, "owner")
 
 
 def test_failed_first_ingestion_does_not_publish_and_can_rebuild_with_new_embeddings(index):
@@ -104,3 +106,37 @@ def test_dataset_load_publishes_a_reusable_index_for_the_owner(index, monkeypatc
     assert store.owned(sid, "owner")["dataset_key"] == "dataset-a"
     assert portal.saved_dataset_session("owner")["session_id"] == sid
     assert portal.saved_dataset_session("another-user") is None
+
+
+def test_session_deletion_removes_current_and_owned_legacy_parsed_copies(index):
+    portal, store, sid, _ = index
+    doc = ParsedDocument("report.txt", b"Document content", [Page(1, "Document content")])
+    portal.ingest(sid, "owner", [doc])
+    folder = store.path(sid) / "parsed"
+    parsed, = folder.glob("*.json")
+    assert store.read_json(parsed)["session_id"] == sid
+
+    timestamp = datetime.fromisoformat(store.owned(sid, "owner")["created_at"]).astimezone()
+    legacy = portal.settings.output_dir / timestamp.strftime("%Y-%m-%d_%H-%M-%S_%f")
+    store.write_json(legacy / "previous.json", {"session_id": sid})
+    store.write_json(legacy / "unrelated.json", {"session_id": "someone else"})
+    portal.index.delete_session(sid, "owner")
+    assert not parsed.exists()
+    assert not (legacy / "previous.json").exists()
+    assert (legacy / "unrelated.json").exists()
+
+
+def test_retrieval_filters_weak_matches_and_reranks_candidates(index):
+    portal, _, sid, _ = index
+    doc = ParsedDocument("report.txt", b"Document content", [Page(1, "Document content")])
+    portal.ingest(sid, "owner", [doc])
+    result = {
+        "ids": [["strong", "exact", "weak"]],
+        "documents": [["Background material", "Renewal submission deadline", "Renewal submission deadline"]],
+        "metadatas": [[{"document": "report.txt", "page": number} for number in (1, 2, 3)]],
+        "distances": [[0.22, 0.26, 0.90]],
+    }
+    with patch.object(Collection, "query", return_value=result) as query:
+        hits = portal.index.search(sid, "owner", "Renewal submission deadline", k=2)
+    assert [hit["chunk_id"] for hit in hits] == ["exact", "strong"]
+    assert query.call_args.kwargs["n_results"] == 6

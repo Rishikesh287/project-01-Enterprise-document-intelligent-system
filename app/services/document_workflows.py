@@ -18,7 +18,9 @@ from app.ai_module.document_ingestion import make_embedder
 from app.utils.model_provider import ModelProvider
 from app.ai_module.retrieval import IndexService
 from app.services.document_result_cache import DocumentResultCache
+from app.services.background_jobs import BackgroundJobs
 from app.services.instruction_defaults import InstructionDefaultsStore
+from app.services.request_limits import RequestLimits
 from app.services.result_reviews import ResultReviewStore
 from app.services.conversations import ConversationService
 from app.services.session_storage import SessionManifest, SessionStorage, StoredMessage
@@ -50,6 +52,8 @@ class PortalService:
             max_extracted_chars=settings.max_analysis_extracted_chars,
         )
         self.warehouse = SessionStorage(settings.storage_root / "sessions")
+        self.request_limits = RequestLimits(settings.storage_root / "request_limits.sqlite3", settings)
+        self.jobs = BackgroundJobs(settings.max_background_jobs_per_user)
         self.embedder = make_embedder(settings)
         self.index = IndexService(self.warehouse, self.embedder, settings)
         self.models = ModelProvider(settings)
@@ -77,6 +81,10 @@ class PortalService:
 
     def ingest(self, sid: str, user: str, documents: list[ParsedDocument]) -> dict:
         return self.index.add(sid, user, documents)
+
+    def ingest_uploads(self, sid: str, user: str, uploads: list[tuple[str, bytes]]) -> dict:
+        result = self.ingest(sid, user, [parse_bytes(name, content, self.settings) for name, content in uploads])
+        return dict(result, session_id=sid)
 
     def ingest_dataset(self, sid: str, user: str) -> dict:
         """Load supported documents from the configured, server-owned dataset folder."""

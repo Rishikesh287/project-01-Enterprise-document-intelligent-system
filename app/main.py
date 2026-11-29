@@ -4,7 +4,6 @@ from __future__ import annotations
 import os
 import uuid
 from contextlib import asynccontextmanager
-from http import HTTPStatus
 from pathlib import Path
 from time import perf_counter
 
@@ -14,14 +13,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from google.api_core.exceptions import GoogleAPICallError
-from groq import APIConnectionError, APIStatusError, APITimeoutError, RateLimitError
 from langchain_core.exceptions import OutputParserException
-from openai import APIConnectionError as OpenAIConnectionError
-from openai import APIStatusError as OpenAIStatusError
-from openai import APITimeoutError as OpenAITimeoutError
-from openai import AuthenticationError as OpenAIAuthenticationError
-from openai import RateLimitError as OpenAIRateLimitError
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from structlog import get_logger
 from structlog.contextvars import bind_contextvars, reset_contextvars
@@ -32,6 +25,7 @@ from app.services.accounts import AccountStore, LOGIN_COOKIE
 from app.config.config import Settings
 from app.utils.custom_exception import DocumentIntelligenceError
 from app.utils.custom_logger import LOGGER_NAME, DocumentIntelligenceLogger
+from app.utils.provider_errors import provider_failure
 from app.services.document_workflows import PortalService
 
 UI = Path(__file__).resolve().parent / "ui"
@@ -45,24 +39,6 @@ def log_failure(event: str, message: str, error: Exception, status_code: int, **
 
 
 def log_unexpected_failure(error: Exception) -> None:
-    upstream = error.__cause__ or error
-    if isinstance(upstream, (APIStatusError, OpenAIStatusError, GoogleAPICallError)):
-        if isinstance(upstream, APIStatusError):
-            provider, upstream_status = "Groq", upstream.status_code
-        elif isinstance(upstream, OpenAIStatusError):
-            provider, upstream_status = "OpenAI", upstream.status_code
-        else:
-            provider, upstream_status = "Google", upstream.code
-        try:
-            reason = HTTPStatus(upstream_status).phrase
-        except ValueError:
-            reason = type(upstream).__name__
-        log_failure(
-            "model_provider_request_failed",
-            f"{provider} could not complete the model request ({reason}).",
-            error, 500, provider=provider, upstream_status=upstream_status,
-        )
-        return
     if isinstance(error, OSError):
         reason = os.strerror(error.errno) if error.errno is not None else "Check disk space and file permissions."
         log_failure(
@@ -114,6 +90,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             try:
                 yield
             finally:
+                await run_in_threadpool(portal.jobs.shutdown)
                 run_logger.info("app_stopped", message="The document portal shut down.")
 
     app = FastAPI(
@@ -172,42 +149,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         return await request_validation_exception_handler(request, exc)
 
-    @app.exception_handler(RateLimitError)
-    @app.exception_handler(OpenAIRateLimitError)
-    async def handle_model_rate_limit(request: Request, exc: RateLimitError | OpenAIRateLimitError):
-        provider = "OpenAI" if isinstance(exc, OpenAIRateLimitError) else "Groq"
-        retry_after = exc.response.headers.get("retry-after", "").strip()
-        headers = {}
-        detail = f"{provider} rate limit reached. Please try again later."
-        if isinstance(exc, OpenAIRateLimitError) and exc.code == "insufficient_quota":
-            detail = "OpenAI API quota is exhausted. Check your API usage or billing."
-        elif retry_after.isascii() and retry_after.isdecimal():
-            headers["Retry-After"] = retry_after
-            detail = f"{provider} rate limit reached. Try again in about {retry_after} seconds."
-        log_failure(
-            "model_provider_rate_limit", detail, exc, 429,
-            provider=provider, retry_after=headers.get("Retry-After"),
-        )
-        return JSONResponse(status_code=429, content={"detail": detail}, headers=headers)
-
-    @app.exception_handler(APIConnectionError)
-    @app.exception_handler(OpenAIConnectionError)
-    async def handle_model_connection_error(request: Request, exc: APIConnectionError | OpenAIConnectionError):
-        provider = "OpenAI" if isinstance(exc, OpenAIConnectionError) else "Groq"
-        timed_out = isinstance(exc, (APITimeoutError, OpenAITimeoutError))
-        status_code = 504 if timed_out else 502
-        detail = f"{provider} did not respond in time." if timed_out else f"EDIS could not reach {provider}."
-        log_failure("model_provider_connection_error", detail, exc, status_code, provider=provider)
-        return JSONResponse(
-            status_code=status_code, content={"detail": f"{detail} Please try again."},
-        )
-
-    @app.exception_handler(OpenAIAuthenticationError)
-    async def handle_openai_auth_error(request: Request, exc: OpenAIAuthenticationError):
-        detail = "OpenAI rejected the API credentials. Check OPENAI_API_KEY in the server configuration."
-        log_failure("openai_authentication_failed", detail, exc, 502, provider="OpenAI")
-        return JSONResponse(status_code=502, content={"detail": detail})
-
     @app.exception_handler(OutputParserException)
     async def handle_invalid_model_output(request: Request, exc: OutputParserException):
         log_failure(
@@ -225,18 +166,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             try:
                 origin = request.headers.get("origin")
                 expected_origin = f"{request.url.scheme}://{request.url.netloc}"
-                if accounts is not None and request.method in ("POST", "DELETE") and origin and origin != expected_origin:
+                if accounts is not None and request.method in ("POST", "PUT", "DELETE") and origin and origin != expected_origin:
                     raise StarletteHTTPException(status_code=403, detail="Use EDIS from the same origin.")
                 else:
                     response = await call_next(request)
             except StarletteHTTPException as error:
                 response = await log_http_exception(request, error)
             except Exception as error:
-                log_unexpected_failure(error)
-                response = JSONResponse(
-                    status_code=500,
-                    content={"detail": "Internal server error", "request_id": cid},
-                )
+                failure = provider_failure(error)
+                if failure is None:
+                    log_unexpected_failure(error)
+                    response = JSONResponse(
+                        status_code=500, content={"detail": "Internal server error", "request_id": cid},
+                    )
+                else:
+                    headers = {"Retry-After": failure.retry_after} if failure.retry_after else {}
+                    log_failure(
+                        "model_provider_request_failed", failure.detail, error, failure.status_code,
+                        upstream_status=failure.upstream_status, retry_after=failure.retry_after,
+                    )
+                    response = JSONResponse(
+                        status_code=failure.status_code, content={"detail": failure.detail}, headers=headers,
+                    )
             route = request.scope.get("route")
             log_request = logger.warning if response.status_code >= 400 else logger.info
             log_request(

@@ -1,9 +1,17 @@
 import os
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
+
+import httpx
+from google.api_core.exceptions import ResourceExhausted
+from google.genai.errors import ClientError as GeminiClientError
+from groq import RateLimitError as GroqRateLimit
+from openai import RateLimitError as OpenAIRateLimit
 
 from app.config.config import Settings
 from app.utils.model_provider import ModelProvider
+from app.utils.provider_errors import provider_failure
 
 
 class ModelProviderConfigTests(unittest.TestCase):
@@ -64,3 +72,30 @@ class ModelProviderConfigTests(unittest.TestCase):
 
         self.assertEqual(settings.llm_provider, "groq")
         self.assertEqual(settings.chat_provider, "openai")
+
+    def test_all_providers_share_generation_settings(self):
+        base = Settings(
+            groq_api_key="test", google_api_key="test", openai_api_key="test",
+            model_temperature=0.2, model_timeout_seconds=23, model_max_retries=2,
+        )
+        for provider in ("groq", "openai", "google"):
+            with self.subTest(provider=provider):
+                model = ModelProvider(replace(base, llm_provider=provider)).model
+                if provider == "groq":
+                    model = model.runnable
+                self.assertEqual(model.temperature, 0.2)
+                self.assertEqual(getattr(model, "request_timeout", getattr(model, "timeout", None)), 23)
+                retries = model.max_retries - 1 if provider == "google" else model.max_retries
+                self.assertEqual(retries, 2)
+
+    def test_rate_limit_errors_are_provider_neutral(self):
+        response = httpx.Response(429, request=httpx.Request("POST", "https://example.test"))
+        failures = [provider_failure(error) for error in (
+            GroqRateLimit("private details", response=response, body={}),
+            OpenAIRateLimit("private details", response=response, body={}),
+            ResourceExhausted("private details"),
+            GeminiClientError(429, {"error": {"message": "private details"}}),
+        )]
+        self.assertTrue(all(failure == failures[0] for failure in failures))
+        self.assertEqual(failures[0].status_code, 429)
+        self.assertNotIn("private details", failures[0].detail)

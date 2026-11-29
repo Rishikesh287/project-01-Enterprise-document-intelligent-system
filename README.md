@@ -158,7 +158,7 @@ Each publisher branch downloads source files into the `raw/` prefix and writes v
 | Monitoring / Tracing Layer | ✅ | `structlog` JSONL logs, request IDs, and LangSmith traces. Infrastructure dashboards and alerts are pending. |
 | Evaluation Layer | ✅ | An offline Document Chat benchmark that checks factual accuracy, citations, missing evidence, and routing. |
 | Security Layer | ✅ | Login, password hashing, JWT support, session ownership, upload validation, and trace masking. |
-| Testing Layer | ✅ | Flake8, pytest, and a GitHub Actions workflow for pushes and pull requests. 41 tests passed locally. |
+| Testing Layer | ✅ | GitHub Actions runs Flake8, pytest, dependency auditing, Bandit, and a Docker build on pushes and pull requests. |
 
 ### Feature Status
 
@@ -281,17 +281,48 @@ Console settings apply to the current terminal and take precedence over the corr
 
 ## Automated tests
 
-The **Python CI** workflow runs on GitHub pushes and pull requests using Python 3.12. Flake8 checks for syntax errors and Pyflakes findings such as undefined names and unused imports. Pytest runs the application regression suite with mocked model responses. The workflow needs no API keys.
+The **Python CI** workflow runs on GitHub pushes and pull requests using Python 3.12. Flake8 checks the code, and pytest covers workflows, authentication, ownership, and upload validation. CI also audits runtime dependencies with `pip-audit`, scans Python source with Bandit, and builds the Docker image. The workflow needs no API keys.
 
-Run the same checks locally from the project root after installing `requirements.txt`.
+The dependency audit currently reports four distinct advisories for ChromaDB `1.5.9`. Upstream has yet to publish a patched PyPI release, so the audit is expected to fail on those findings. [ChromaDB issue tracker](https://github.com/chroma-core/chroma/issues/7909)
+
+Install `requirements.txt` to run the app. Install `requirements-dev.txt` from the project root to run the development checks. It includes the runtime dependencies.
 
 ```powershell
+uv pip install -r requirements-dev.txt
 $env:PYTHON_DOTENV_DISABLED = "1"
 $env:LANGSMITH_TRACING = "false"
 $env:LANGSMITH_TRACING_V2 = "false"
 .\env\Scripts\python.exe -m flake8 --select E9,F app data_downloading_script tests
 .\env\Scripts\python.exe -m pytest -q tests
+.\env\Scripts\python.exe -m pip_audit -r requirements.txt
+.\env\Scripts\python.exe -m bandit -r app data_downloading_script -ll
 ```
+
+## Workload limits and background jobs
+
+| Scope | Default |
+| --- | --- |
+| Chat, upload, dataset load, analysis, and comparison | 30 requests per minute and 100 per UTC day for each account |
+| Signup and login | 10 attempts per minute per client IP |
+| Analysis input | 15 MiB, 150 PDF pages, and 500,000 extracted characters per file |
+| Comparison input | 15 MiB, 100 PDF pages, and 500,000 extracted characters per file |
+| Background processing | Two active or waiting jobs per account |
+| Document chat retrieval | Minimum cosine similarity of `0.35`, with survivors reranked by similarity and query-term coverage |
+| Model options | Temperature `0`, a 30-second timeout, and one SDK retry per model |
+
+Override the defaults using [.env.example](.env.example). The workspace queues dataset loads, larger uploads, analyses, comparisons, and revisions. Direct Analysis and Compare API clients can submit `background=true` as a form field. A queued response returns `202 Accepted` with a `job_id` and a `Location` header. Poll `GET /api/jobs/{job_id}` with the same account to read the result and review ID. Job status lives in the serving process for up to 30 minutes after completion. Keep one app worker for this queue. Completed reports and quotas use persistent storage.
+
+Parsed copies live under each session's `parsed/` directory. Deleting a session removes its parsed copies, source uploads, and index.
+
+## Run EDIS in Docker
+
+```sh
+docker build -t edis .
+docker volume create edis-data
+docker run --rm -p 8080:8080 --env-file .env --mount source=edis-data,target=/app/output edis
+```
+
+The `edis-data` volume retains the default application storage under `/app/output` across container replacements. Keep any custom storage directory inside that mount to retain its contents.
 
 ## Custom instructions
 

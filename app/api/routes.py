@@ -1,11 +1,13 @@
 """Small, documented FastAPI interface; no path traversal or exception detail leakage."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import contextmanager
 from time import perf_counter
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, Response
+from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 from structlog import get_logger
 
@@ -17,7 +19,7 @@ from app.ai_module.schemas import (
     InstructionDefaults, InstructionPreference, ResultReview, ReviewDecision, SavedReport, SavedReportPage,
 )
 from app.security import current_user, get_settings, require_session_id
-from app.ai_module.document_ingestion import read_upload, read_upload_bytes
+from app.ai_module.document_ingestion import read_upload_bytes
 from app.services.document_workflows import PortalService
 
 router = APIRouter(prefix="/api", tags=["Document Portal"])
@@ -61,6 +63,31 @@ CustomInstructions = Annotated[str, Form(max_length=MAX_CUSTOM_INSTRUCTIONS)]
 RevisionOf = Annotated[str | None, Form(pattern=r"^[a-f0-9]{32}$")]
 
 
+def metered_user(user: User, portal: Portal) -> str:
+    portal.request_limits.workload(user)
+    return user
+
+
+MeteredUser = Annotated[str, Depends(metered_user)]
+
+
+def submit_job(portal: PortalService, owner: str, size_bytes: int, operation: str, label: str, work: Callable[[], dict]):
+    def run() -> dict:
+        with track_operation(operation, label):
+            return work()
+
+    job_id = portal.jobs.submit(owner, size_bytes, run)
+    return JSONResponse(
+        status_code=202, content={"job_id": job_id, "status": "queued"},
+        headers={"Location": f"/api/jobs/{job_id}", "Cache-Control": "no-store"},
+    )
+
+
+def document_job_result(run: Callable[[], tuple[DocumentAnalysis | CompareResponse, str]]) -> dict:
+    result, review_id = run()
+    return {"result": result.model_dump(mode="json"), "review_id": review_id}
+
+
 @router.get("/health")
 def health() -> dict:
     return {"status": "ok", "service": "document-portal-v2"}
@@ -98,41 +125,51 @@ def delete_session(session_id: str, user: User, portal: Portal):
 
 
 
-@router.post("/sessions/{session_id}/documents")
+@router.post("/sessions/{session_id}/documents", response_model=None, responses={202: {"description": "Indexing job queued"}})
 async def upload_documents(
     session_id: str,
-    user: User,
+    user: MeteredUser,
     portal: Portal,
     settings: Conf,
     files: list[UploadFile] = File(...),
-) -> dict:
+) -> dict | Response:
     require_session_id(session_id)
     portal.warehouse.owned(session_id, user)  # Authorization before processing uploaded bytes.
     if not files or len(files) > settings.max_files_per_request:
         raise HTTPException(status_code=400, detail=f"Upload 1–{settings.max_files_per_request} files")
     with track_operation("upload_documents", "Document upload", file_count=len(files)):
-        documents = [await read_upload(file, settings) for file in files]
-        result = await run_in_threadpool(portal.ingest, session_id, user, documents)
-    return dict(result, session_id=session_id)
+        uploads = [await read_upload_bytes(file, settings) for file in files]
+        size = sum(len(content) for _, content in uploads)
+        if size >= settings.background_job_bytes:
+            return submit_job(portal, user, size, "upload_documents_job", "Document indexing", lambda: {
+                "result": portal.ingest_uploads(session_id, user, uploads),
+            })
+        return await run_in_threadpool(portal.ingest_uploads, session_id, user, uploads)
 
 
-@router.post("/sessions/{session_id}/dataset")
-async def load_dataset(session_id: str, user: User, portal: Portal) -> dict:
+@router.post("/sessions/{session_id}/dataset", status_code=202)
+def load_dataset(session_id: str, user: MeteredUser, portal: Portal) -> Response:
     """Index files from the server's configured dataset directory."""
     session_id = require_session_id(session_id)
     portal.warehouse.owned(session_id, user)
-    with track_operation("load_dataset", "Server dataset indexing"):
-        result = await run_in_threadpool(portal.ingest_dataset, session_id, user)
-    return dict(result, session_id=session_id)
+    return submit_job(portal, user, 0, "load_dataset", "Server dataset indexing", lambda: {
+        "result": dict(portal.ingest_dataset(session_id, user), session_id=session_id),
+    })
+
+
+@router.get("/jobs/{job_id}")
+def job_status(job_id: str, user: User, portal: Portal, response: Response) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return portal.jobs.get(require_session_id(job_id), user)
 
 
 @router.post("/sessions/{session_id}/chat", response_model=ChatResponse)
-def chat(session_id: str, data: AskRequest, user: User, portal: Portal) -> ChatResponse:
+def chat(session_id: str, data: AskRequest, user: MeteredUser, portal: Portal) -> ChatResponse:
     with track_operation("document_chat", "Document chat"):
         return portal.chat(require_session_id(session_id), user, data)
 
 @router.post("/chat", response_model=ChatResponse)
-def direct_chat(data: AskRequest, user: User, portal: Portal) -> ChatResponse:
+def direct_chat(data: AskRequest, user: MeteredUser, portal: Portal) -> ChatResponse:
     with track_operation("document_chat", "General chat"):
         return portal.direct_chat(data, user)
 
@@ -143,30 +180,41 @@ def general_chat_history(conversation_id: str, user: User, portal: Portal, respo
     return {"history": portal.general_chat_history(user, require_session_id(conversation_id))}
 
 
-@router.post("/analyze", response_model=DocumentAnalysis)
+@router.post("/analyze", response_model=DocumentAnalysis, responses={202: {"description": "Analysis job queued"}})
 async def analyze(
-    file: UploadFile, user: User, portal: Portal, response: Response,
+    file: UploadFile, user: MeteredUser, portal: Portal, response: Response,
     custom_instructions: CustomInstructions = "", revision_of: RevisionOf = None,
-) -> DocumentAnalysis:
+    background: Annotated[bool, Form()] = False,
+) -> DocumentAnalysis | Response:
     with track_operation("document_analysis", "Document analysis"):
         upload = await read_upload_bytes(file, portal.analysis_settings)
-        result, review_id = await run_in_threadpool(portal.analyze_upload, user, upload, custom_instructions, revision_of)
+        def run():
+            return portal.analyze_upload(user, upload, custom_instructions, revision_of)
+
+        if background or len(upload[1]) >= portal.settings.background_job_bytes:
+            return submit_job(portal, user, len(upload[1]), "document_analysis_job", "Document analysis", lambda: document_job_result(run))
+        result, review_id = await run_in_threadpool(run)
         response.headers["X-Review-ID"] = review_id
         response.headers["Cache-Control"] = "no-store"
         return result
 
 
-@router.post("/compare", response_model=CompareResponse)
+@router.post("/compare", response_model=CompareResponse, responses={202: {"description": "Comparison job queued"}})
 async def compare(
-    reference: UploadFile, actual: UploadFile, user: User, portal: Portal, response: Response,
+    reference: UploadFile, actual: UploadFile, user: MeteredUser, portal: Portal, response: Response,
     custom_instructions: CustomInstructions = "", revision_of: RevisionOf = None,
-) -> CompareResponse:
+    background: Annotated[bool, Form()] = False,
+) -> CompareResponse | Response:
     with track_operation("document_compare", "Document comparison"):
         reference_upload = await read_upload_bytes(reference, portal.settings)
         actual_upload = await read_upload_bytes(actual, portal.settings)
-        result, review_id = await run_in_threadpool(
-            portal.compare_upload, user, reference_upload, actual_upload, custom_instructions, revision_of,
-        )
+        def run():
+            return portal.compare_upload(user, reference_upload, actual_upload, custom_instructions, revision_of)
+
+        size = len(reference_upload[1]) + len(actual_upload[1])
+        if background or size >= portal.settings.background_job_bytes:
+            return submit_job(portal, user, size, "document_compare_job", "Document comparison", lambda: document_job_result(run))
+        result, review_id = await run_in_threadpool(run)
         response.headers["X-Review-ID"] = review_id
         response.headers["Cache-Control"] = "no-store"
         return result

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import asdict
 from datetime import datetime
+from math import isfinite
 from pathlib import Path
 from threading import Lock
 
@@ -24,6 +26,7 @@ from app.services.session_storage import IndexedDocument, SessionManifest, Sessi
 
 logger = get_logger(LOGGER_NAME)
 LOCAL_EMBEDDING_PROFILE = f"huggingface-local-fastembed:{LOCAL_EMBEDDING_MODEL}"
+LEXICAL_TERMS = re.compile(r"[^\W_]+", re.UNICODE)
 
 class IndexService:
     def __init__(self, warehouse: SessionStorage, embedder: Embedder, settings: Settings):
@@ -56,8 +59,7 @@ class IndexService:
     def _save_parsed_document(
         self, manifest: SessionManifest, document: ParsedDocument, digest: str, chunks: list[dict]
     ) -> None:
-        timestamp = datetime.fromisoformat(manifest["created_at"]).astimezone()
-        session_folder = self.settings.output_dir / timestamp.strftime("%Y-%m-%d_%H-%M-%S_%f")
+        session_folder = self.warehouse.path(manifest["session_id"]) / "parsed"
         name = f"{Path(document.filename).stem[:48]}_{digest[:16]}.json"
         self.warehouse.write_json(session_folder / name, {
             "session_id": manifest["session_id"],
@@ -108,12 +110,30 @@ class IndexService:
         with self.warehouse.index_locks.hold(sid):
             from chromadb.errors import NotFoundError
 
-            self.warehouse.owned(sid, owner)
+            manifest = self.warehouse.owned(sid, owner)
             try:
                 self._client().delete_collection(self._collection_name(sid))
             except NotFoundError:
                 pass
+            self._delete_legacy_parsed(manifest)
             self.warehouse.delete(sid, owner)
+
+    def _delete_legacy_parsed(self, manifest: SessionManifest) -> None:
+        timestamp = datetime.fromisoformat(manifest["created_at"]).astimezone()
+        folder = self.settings.output_dir / timestamp.strftime("%Y-%m-%d_%H-%M-%S_%f")
+        if not folder.is_dir() or folder.is_symlink():
+            return
+        for path in folder.glob("*.json"):
+            if path.is_symlink():
+                continue
+            try:
+                record = self.warehouse.read_json(path, fallback={})
+            except ValueError:
+                continue
+            if isinstance(record, dict) and record.get("session_id") == manifest["session_id"]:
+                path.unlink(missing_ok=True)
+        if not any(folder.iterdir()):
+            folder.rmdir()
 
     def add(self, sid: str, owner: str, documents: list[ParsedDocument], *, dataset_key: str | None = None) -> dict:
         with self.warehouse.index_locks.hold(sid):
@@ -242,7 +262,7 @@ class IndexService:
             )
             result = collection.query(
                 query_embeddings=[embedder.embed_query(question)],
-                n_results=k,
+                n_results=k * self.settings.retrieval_candidate_multiplier,
                 where={"sha256": {"$in": hashes}},
                 include=["documents", "metadatas", "distances"],
             )
@@ -250,11 +270,20 @@ class IndexService:
             raise HTTPException(
                 409, "The document index is missing. Use Load Dataset or Upload Documents to rebuild it.",
             ) from None
-        return [
+        hits = [
             {"chunk_id": chunk_id, "document": metadata["document"], "page": metadata["page"],
-             "text": document, "score": round(1.0 - distance, 4)}
+             "text": document, "score": 1.0 - distance}
             for chunk_id, metadata, document, distance in zip(
                 result["ids"][0], result["metadatas"][0],
                 result["documents"][0], result["distances"][0],
             )
         ]
+        terms = set(LEXICAL_TERMS.findall(question.casefold()))
+        candidates = [hit for hit in hits if isfinite(hit["score"]) and hit["score"] >= self.settings.retrieval_min_similarity]
+
+        def rank(hit: dict) -> float:
+            overlap = terms.intersection(LEXICAL_TERMS.findall(hit["text"].casefold()))
+            return hit["score"] + 0.20 * len(overlap) / max(1, len(terms))
+
+        candidates.sort(key=rank, reverse=True)
+        return [{**hit, "score": round(hit["score"], 4)} for hit in candidates[:k]]

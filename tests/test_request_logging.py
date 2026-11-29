@@ -59,7 +59,7 @@ def test_console_progress_and_structured_failure_details(tmp_path, monkeypatch, 
     assert "The document fits in one request. Generating its summary." in console
     assert "Document analysis finished successfully." in console
     assert "The file does not have a valid PDF header." in console
-    assert "OpenAI API quota is exhausted." in console
+    assert "The model provider quota is exhausted." in console
     assert sensitive_value not in console
     console_records = [json.loads(line) for line in console.splitlines()]
 
@@ -73,7 +73,7 @@ def test_console_progress_and_structured_failure_details(tmp_path, monkeypatch, 
         ("handled_http_error", invalid_pdf),
         ("request_validation_failed", validation),
         ("unhandled_request_error", unexpected),
-        ("model_provider_rate_limit", limited),
+        ("model_provider_request_failed", limited),
     ):
         entry = next(record for record in records if record["event"] == event)
         assert entry["request_id"] == response.headers["X-Request-ID"]
