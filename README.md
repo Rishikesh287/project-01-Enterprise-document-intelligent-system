@@ -1,5 +1,32 @@
 # Enterprise Document Intelligence System
 
+## Key Features
+
+### Document Chat
+- General AI chat and conversational chat with one or more uploaded documents.
+- Supports PDF, DOCX, and TXT files, drag-and-drop upload, multiple-file upload, and the predefined server dataset.
+- Builds session-scoped knowledge bases and reuses previously indexed datasets and conversation history.
+- Supports contextual follow-ups, **New Chat**, source filenames, page numbers, evidence excerpts, no-evidence responses, and user-specific isolation.
+
+### Analysis and Summary
+- Generates titles, summaries, keywords, language metadata, and page counts for uploaded documents.
+- Handles long documents, custom analysis instructions, saved default instructions, background processing, and automatically saved reports.
+- Supports human review, approval, feedback requests, and AI regeneration from review notes.
+
+### Document Comparison
+- Compares PDF pages or reviews non-PDF/section-based documents to detect added, removed, modified, and unchanged content.
+- Aligns matching pages, identifies differences and similarities, and provides an overall comparison summary.
+- Supports custom instructions, saved defaults, human review, feedback-based revision, and automatic report saving.
+
+### My Reports
+- Lists, searches, filters, paginates, and opens saved analysis and comparison reports.
+- Shows review status, reviewer feedback, source filenames, report details, and revision history.
+- Keeps reports isolated by account and allows saved reports to be opened without another LLM call.
+
+### Authentication
+- Provides user registration, login, logout, password validation, show/hide password controls, secure browser sessions, and password hashing.
+- Keeps knowledge bases, conversations, and reports isolated for each authenticated user.
+
 ## Run EDIS locally on Windows
 
 ### 1. Clone the repository
@@ -59,7 +86,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 notepad .env
 ```
 
-With the default setup, enter `GROQ_API_KEY` for the LLM and `HF_TOKEN` for Hugging Face embeddings. To use OpenAI or Gemini, follow [Configure the language model](#configure-the-language-model).
+With the default setup, enter `OPENAI_API_KEY` for chat, analysis, and comparison, and `HF_TOKEN` for Hugging Face embeddings. Groq or Gemini can also be selected through [Configure the language model](#configure-the-language-model).
 
 ### 5. Start the app
 
@@ -108,7 +135,7 @@ test -f .env || cp .env.example .env
 open -e .env
 ```
 
-Set `GROQ_API_KEY` and `HF_TOKEN` for the default setup, or see [Configure the language model](#configure-the-language-model) for OpenAI and Gemini. Save the file, then start the app from the project root.
+Set `OPENAI_API_KEY` and `HF_TOKEN` for the default setup, or see [Configure the language model](#configure-the-language-model) for Groq and Gemini. Save the file, then start the app from the project root.
 
 ```sh
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8080 --reload
@@ -152,7 +179,7 @@ Each publisher branch downloads source files into the `raw/` prefix and writes v
 | --- | --- | --- |
 | UI Layer | ✅ | HTML, CSS, and JavaScript. Login, signup, and workspace UI. |
 | API Layer | ✅ | FastAPI endpoints for upload, chat, analysis, comparison, review, and health checks. |
-| AI Layer | ✅ | LangChain and LangGraph workflows. Groq is the default provider. OpenAI and Gemini can be selected through `.env`. |
+| AI Layer | ✅ | LangChain and LangGraph workflows. OpenAI is the default provider for chat, analysis, and comparison. Groq and Gemini can be selected through `.env`. |
 | Data Layer | ✅ | Chroma vector index, SQLite for accounts, and local JSON storage for chat history and review decisions. |
 | Cloud / Deployment Layer | ⏳ | A Dockerfile is available. The container build is unverified, and the AWS ECS Fargate deployment workflow is pending. |
 | Monitoring / Tracing Layer | ✅ | `structlog` JSONL logs, request IDs, and LangSmith traces. Infrastructure dashboards and alerts are pending. |
@@ -220,7 +247,7 @@ Source files include the [document chat graph](app/ai_module/document_chat_graph
 
 Run the commands below from the project folder after completing the local setup for [Windows](#run-edis-locally-on-windows) or [macOS](#run-edis-locally-on-macos).
 
-Add the API key for each provider you select. Groq is the default. Set `LLM_PROVIDER` to change the provider for document chat, analysis, and comparison. Each model variable is optional and accepts a model ID supported by the selected provider.
+Add the API key for each provider you select. OpenAI is the default for document chat, analysis, and comparison. Set `LLM_PROVIDER` to change the provider for analysis and comparison, or `CHAT_LLM_PROVIDER` to override chat separately. Each model variable is optional and accepts a model ID supported by the selected provider.
 
 | Provider | `LLM_PROVIDER` | Model setting and default | API key |
 | --- | --- | --- | --- |
