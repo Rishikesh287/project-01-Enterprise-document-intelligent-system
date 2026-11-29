@@ -101,6 +101,40 @@ if ($('token-save')) {
   $('token-save').addEventListener('click', () => { token = $('token').value.trim(); $('token').value = ''; alert(token ? 'Token set for this browser tab.' : 'Token cleared.'); });
 }
 const workspaceTabs = [...document.querySelectorAll('.tab')];
+const workspaceShell = document.querySelector('.app-shell');
+const workspaceSidebar = $('workspace-sidebar');
+const sidebarToggle = $('workspace-sidebar-toggle');
+const sidebarBackdrop = $('sidebar-backdrop');
+const mobileSidebarQuery = window.matchMedia('(max-width: 760px)');
+function setSidebarCollapsed(collapsed) {
+  workspaceShell.classList.toggle('sidebar-collapsed', collapsed);
+  sidebarToggle.setAttribute('aria-expanded', String(!collapsed));
+  const label = collapsed
+    ? 'Open navigation sidebar'
+    : mobileSidebarQuery.matches ? 'Close navigation sidebar' : 'Collapse navigation sidebar';
+  sidebarToggle.setAttribute('aria-label', label);
+  sidebarToggle.title = label;
+  sidebarBackdrop.hidden = !mobileSidebarQuery.matches || collapsed;
+  if (collapsed && (workspaceSidebar.contains(document.activeElement) || sidebarBackdrop === document.activeElement)) {
+    sidebarToggle.focus();
+  } else if (!collapsed && mobileSidebarQuery.matches) {
+    const activeTab = workspaceSidebar.querySelector('.tab.active');
+    if (activeTab) activeTab.focus();
+  }
+}
+setSidebarCollapsed(mobileSidebarQuery.matches);
+sidebarToggle.addEventListener('click', () => {
+  setSidebarCollapsed(!workspaceShell.classList.contains('sidebar-collapsed'));
+});
+sidebarBackdrop.addEventListener('click', () => setSidebarCollapsed(true));
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && mobileSidebarQuery.matches && !workspaceShell.classList.contains('sidebar-collapsed')) {
+    setSidebarCollapsed(true);
+  }
+});
+const syncSidebarMode = event => setSidebarCollapsed(event.matches);
+if (mobileSidebarQuery.addEventListener) mobileSidebarQuery.addEventListener('change', syncSidebarMode);
+else mobileSidebarQuery.addListener(syncSidebarMode);
 function selectWorkspaceTab(tab) {
   for (const candidate of workspaceTabs) {
     const selected = candidate === tab;
@@ -110,6 +144,9 @@ function selectWorkspaceTab(tab) {
   for (const panel of document.querySelectorAll('.panel')) {
     panel.classList.toggle('active', panel.id === tab.dataset.tab);
   }
+  $('workspace-view-title').textContent = tab.dataset.title;
+  $('workspace-view-description').textContent = tab.dataset.description;
+  $('conversation-history').hidden = tab.dataset.tab !== 'chat';
 }
 const initialTab = new URLSearchParams(window.location.search).get('tab');
 const requestedTab = workspaceTabs.find(tab => tab.dataset.tab === initialTab);
@@ -121,6 +158,7 @@ for (const tab of workspaceTabs) {
     if (tab.dataset.tab === 'chat') url.searchParams.delete('tab');
     else url.searchParams.set('tab', tab.dataset.tab);
     window.history.replaceState(null, '', url);
+    if (mobileSidebarQuery.matches) setSidebarCollapsed(true);
   });
 }
 $('upload-btn').addEventListener('click', async () => {
