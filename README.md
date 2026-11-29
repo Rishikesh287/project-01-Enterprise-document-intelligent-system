@@ -283,7 +283,7 @@ Console settings apply to the current terminal and take precedence over the corr
 
 The **Python CI** workflow runs on GitHub pushes and pull requests using Python 3.12. Flake8 checks the code, and pytest covers workflows, authentication, ownership, and upload validation. CI also audits runtime dependencies with `pip-audit`, scans Python source with Bandit, and builds the Docker image. The workflow needs no API keys.
 
-The dependency audit currently reports four distinct advisories for ChromaDB `1.5.9`. Upstream has yet to publish a patched PyPI release, so the audit is expected to fail on those findings. [ChromaDB issue tracker](https://github.com/chroma-core/chroma/issues/7909)
+CI has a temporary exception for four ChromaDB server advisories (`PYSEC-2026-311`, `PYSEC-2026-3813`, `PYSEC-2026-3814`, and `PYSEC-2026-3815`). EDIS uses Chroma's embedded `PersistentClient` with app-generated embeddings. CI still fails on other findings. The unfiltered local command below shows the full audit report. Remove the exceptions when patched versions are available or before enabling a Chroma server. [ChromaDB issue tracker](https://github.com/chroma-core/chroma/issues/7909)
 
 Install `requirements.txt` to run the app. Install `requirements-dev.txt` from the project root to run the development checks. It includes the runtime dependencies.
 
