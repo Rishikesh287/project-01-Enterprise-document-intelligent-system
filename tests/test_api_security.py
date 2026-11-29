@@ -57,10 +57,25 @@ def test_session_ownership_hides_data_and_rejects_upload_before_processing(build
         session = alice.post("/api/sessions").json()["session_id"]
         url = f"/api/sessions/{session}"
         assert alice.get(url).status_code == 200
+        assert [item["session_id"] for item in alice.get("/api/sessions").json()["sessions"]] == [session]
+        assert bob.get("/api/sessions").json()["sessions"] == []
         assert bob.get(url).status_code == 404
+        assert bob.get(f"/api/conversations?session_id={session}").status_code == 404
         assert bob.delete(url).status_code == 404
         assert bob.post(f"{url}/documents", files={"files": ("invalid.exe", b"test")}).status_code == 404
         assert alice.get(url).status_code == 200
+
+
+def test_named_knowledge_bases_are_listed_only_for_their_owner(build_app):
+    app = build_app(auth_mode="local")
+    with TestClient(app) as client:
+        created = client.post("/api/sessions?name=Policy%20Documents")
+        assert created.status_code == 201
+        session = created.json()
+        assert session["name"] == "Policy Documents"
+        assert session["documents"] == []
+        assert client.get("/api/sessions").json()["sessions"] == [session]
+        assert client.post("/api/sessions?name=%20%20").status_code == 422
 
 
 def test_valid_jwt_required_for_protected_api(build_app):

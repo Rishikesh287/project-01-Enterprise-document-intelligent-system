@@ -66,8 +66,22 @@
           <div class="workflow-grid">
             <article class="tool-card source-card">
               <div class="card-kicker">Knowledge base</div>
-              <h3>Add your documents</h3>
+              <h3>Manage your documents</h3>
               <p>Upload files from your device or instantly index the configured server dataset.</p>
+
+              <div class="knowledge-base-controls">
+                <label for="knowledge-base-select">Active knowledge base</label>
+                <select id="knowledge-base-select">
+                  <option value="">General chat</option>
+                </select>
+                <div class="knowledge-base-create">
+                  <label class="visually-hidden" for="knowledge-base-name">New knowledge base name</label>
+                  <input id="knowledge-base-name" type="text" maxlength="80" placeholder="Name a knowledge base" />
+                  <button id="knowledge-base-create" class="button button-small button-secondary" type="button">Create</button>
+                </div>
+                <button id="knowledge-base-delete" class="button button-small button-danger" type="button" disabled>Delete knowledge base</button>
+                <p id="knowledge-base-status" class="session-status" role="status"></p>
+              </div>
 
               <label class="upload-zone" for="chat-files">
                 <span class="upload-icon">
@@ -95,6 +109,11 @@
                 <span><strong>Load Dataset</strong> uses supported files from <code>documents/</code>.</span>
               </div>
               <p id="session-status" class="session-status" aria-live="polite">No knowledge base created yet.</p>
+              <div class="document-library">
+                <h4>Document Library</h4>
+                <p id="document-library-status" class="library-status">Select a knowledge base to view its files.</p>
+                <ul id="document-library-list" class="document-library-list" aria-label="Indexed documents"></ul>
+              </div>
             </article>
 
             <article class="chat-panel" aria-label="Chat with EDIS">
@@ -102,6 +121,11 @@
                 <div><span class="avatar avatar-ai" aria-hidden="true">E</span><strong>EDIS Assistant</strong></div>
                 <button id="new-chat-btn" class="button button-small button-secondary" type="button" disabled>New Chat</button>
               </div>
+              <details class="conversation-history">
+                <summary>Chat History</summary>
+                <p id="conversation-list-status" class="library-status">No saved chats yet.</p>
+                <ul id="conversation-list" class="conversation-list" aria-label="Saved conversations"></ul>
+              </details>
               <div id="chat-history" class="chat-history" role="log" aria-label="Conversation" tabindex="0">
                 <p id="chat-intro" class="chat-intro">Say hello, or load documents to ask about their contents.</p>
               </div>

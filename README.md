@@ -5,8 +5,9 @@
 ### Document Chat
 - General AI chat and conversational chat with one or more uploaded documents.
 - Supports PDF, DOCX, and TXT files, drag-and-drop upload, multiple-file upload, and the predefined server dataset.
-- Builds session-scoped knowledge bases and reuses previously indexed datasets and conversation history.
-- Supports contextual follow-ups, **New Chat**, source filenames, page numbers, evidence excerpts, no-evidence responses, and user-specific isolation.
+- Organizes uploaded documents into named knowledge bases, with a Document Library to review files and remove individual documents.
+- Reuses previously indexed datasets and lists saved chats so users can reopen conversations and continue contextual follow-ups.
+- Supports **New Chat**, source filenames, page numbers, evidence excerpts, no-evidence responses, and user-specific isolation.
 
 ### Analysis and Summary
 - Generates titles, summaries, keywords, language metadata, and page counts for uploaded documents.

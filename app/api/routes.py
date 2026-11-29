@@ -99,9 +99,17 @@ def saved_dataset_session(user: User, portal: Portal, response: Response) -> dic
     return {"session": portal.saved_dataset_session(user)}
 
 
+@router.get("/sessions")
+def list_sessions(user: User, portal: Portal, response: Response) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return {"sessions": portal.list_knowledge_bases(user)}
+
+
 @router.post("/sessions", status_code=201)
-def create_session(user: User, portal: Portal) -> dict:
-    return portal.create_session(user)
+def create_session(
+    user: User, portal: Portal, name: Annotated[str, Query(max_length=80)] = "My Knowledge Base",
+) -> dict:
+    return portal.create_session(user, name)
 
 
 @router.get("/sessions/{session_id}")
@@ -121,6 +129,22 @@ def delete_session(session_id: str, user: User, portal: Portal):
     portal.index.delete_session(
         require_session_id(session_id), user
     )
+    return Response(status_code=204)
+
+
+@router.delete(
+    "/sessions/{session_id}/documents/{document_hash}",
+    status_code=204,
+    response_class=Response,
+    response_model=None,
+)
+def delete_document(session_id: str, document_hash: str, user: User, portal: Portal):
+    session_id = require_session_id(session_id)
+    if not document_hash.isascii() or len(document_hash) != 64 or any(
+        character not in "0123456789abcdef" for character in document_hash
+    ):
+        raise HTTPException(status_code=400, detail="Invalid document ID")
+    portal.index.delete_document(session_id, user, document_hash)
     return Response(status_code=204)
 
 
@@ -178,6 +202,33 @@ def direct_chat(data: AskRequest, user: MeteredUser, portal: Portal) -> ChatResp
 def general_chat_history(conversation_id: str, user: User, portal: Portal, response: Response) -> dict:
     response.headers["Cache-Control"] = "no-store"
     return {"history": portal.general_chat_history(user, require_session_id(conversation_id))}
+
+
+@router.get("/conversations")
+def list_conversations(
+    user: User,
+    portal: Portal,
+    response: Response,
+    session_id: Annotated[str | None, Query(pattern=r"^[a-f0-9]{32}$")] = None,
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return {"conversations": portal.list_conversations(user, session_id)}
+
+
+@router.get("/conversations/{conversation_id}")
+def conversation_detail(
+    conversation_id: str,
+    user: User,
+    portal: Portal,
+    response: Response,
+    session_id: Annotated[str | None, Query(pattern=r"^[a-f0-9]{32}$")] = None,
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "history": portal.get_conversation(
+            user, require_session_id(conversation_id), session_id,
+        )
+    }
 
 
 @router.post("/analyze", response_model=DocumentAnalysis, responses={202: {"description": "Analysis job queued"}})

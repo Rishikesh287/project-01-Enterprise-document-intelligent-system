@@ -44,6 +44,7 @@ class SessionManifest(TypedDict):
     owner: str
     created_at: str
     documents: list[IndexedDocument]
+    name: NotRequired[str]
     vector_backend: NotRequired[str | None]
     embedding_profile: NotRequired[str | None]
     dataset_key: NotRequired[str | None]
@@ -95,12 +96,17 @@ class SessionStorage:
         require_session_id(sid)
         return self.root / sid
 
-    def create(self, owner: str) -> dict:
+    def create(self, owner: str, name: str = "My Knowledge Base") -> dict:
+        name = name.strip()
+        if not name or len(name) > 80:
+            raise HTTPException(status_code=422, detail="Knowledge base name must be between 1 and 80 characters.")
         with self.lock:
             sid = uuid.uuid4().hex
             folder = self.path(sid)
             folder.mkdir(mode=0o700)
-            manifest = SessionManifest(session_id=sid, owner=owner, created_at=utc_now(), documents=[])
+            manifest = SessionManifest(
+                session_id=sid, owner=owner, created_at=utc_now(), documents=[], name=name,
+            )
             self.save_manifest(manifest)
             self.write_json(folder / "history.json", [])
             return self.public_manifest(manifest)
@@ -117,12 +123,31 @@ class SessionStorage:
         with self.lock:
             self.write_json(self.path(manifest["session_id"]) / "manifest.json", manifest)
 
+    def list_owned(self, owner: str) -> list[dict]:
+        manifests = []
+        for folder in self.root.iterdir():
+            if folder.is_symlink() or not folder.is_dir():
+                continue
+            try:
+                manifest = self.owned(folder.name, owner)
+            except HTTPException as error:
+                if error.status_code in (400, 404):
+                    continue
+                raise
+            manifests.append(self.public_manifest(manifest))
+        return sorted(manifests, key=lambda manifest: manifest["created_at"], reverse=True)
+
     def read_history(self, path: Path) -> list[StoredMessage]:
         return HISTORY_ADAPTER.validate_python(self.read_json(path))
 
     @staticmethod
     def public_manifest(manifest: SessionManifest) -> dict:
-        return {k: manifest[k] for k in ("session_id", "created_at", "documents")}
+        return {
+            "session_id": manifest["session_id"],
+            "name": manifest.get("name", "My Knowledge Base"),
+            "created_at": manifest["created_at"],
+            "documents": manifest["documents"],
+        }
 
     @staticmethod
     def read_json(path: Path, fallback=None):

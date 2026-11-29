@@ -1,10 +1,12 @@
 let activeSession = null;
+let knowledgeBases = [];
 let token = ""; // Intentionally only in JS memory; not localStorage.
 let sessionKey = 'edis.activeSession';
 let accountEnabled = false;
 let conversationId = null;
 const conversationIdPattern = /^[a-f0-9]{32}$/;
 const runningOperations = new Map();
+let conversationListRequest = 0;
 const operationLabels = {
   'upload-btn': 'Uploading and indexing documents',
   'dataset-btn': 'Loading dataset',
@@ -41,7 +43,10 @@ function processing(id, state, label = operationLabels[id]) {
   const button = $(id);
   button.setAttribute('aria-busy', String(state));
   busy(id, state);
-  if (id === 'ask-btn') busy('new-chat-btn', state);
+  if (id === 'ask-btn') {
+    busy('new-chat-btn', state);
+    busy('knowledge-base-select', state);
+  }
   if (state) runningOperations.set(id, label);
   else runningOperations.delete(id);
 
@@ -82,12 +87,18 @@ $('upload-btn').addEventListener('click', async () => {
   processing('upload-btn', true);
   show('session-status', 'Uploading and indexing your documents…');
   try {
-    const session = await request('/api/sessions', { method: 'POST' });
+    let sessionId = activeSession;
+    if (!sessionId) {
+      const suggestedName = files[0].name.replace(/\.[^.]+$/, '').slice(0, 80) || 'Uploaded documents';
+      const session = await createKnowledgeBaseRecord(suggestedName);
+      sessionId = session.session_id;
+      activateSession(sessionId, [], session.documents);
+    }
     const body = new FormData();
     [...files].forEach(file => body.append('files', file));
-    const started = await request(`/api/sessions/${session.session_id}/documents`, { method: 'POST', body });
+    const started = await request(`/api/sessions/${sessionId}/documents`, { method: 'POST', body });
     const result = started.job_id ? (await waitForJob(started.job_id)).result : started;
-    activateSession(session.session_id);
+    await refreshActiveKnowledgeBase();
     show('session-status', `Uploaded and indexed ${result.added_documents} documents / ${result.added_chunks} chunks.`);
   } catch (e) { showIndexError(e); }
   finally { processing('upload-btn', false); setIndexBusy(false); }
@@ -97,16 +108,21 @@ $('dataset-btn').addEventListener('click', async () => {
   processing('dataset-btn', true);
   show('session-status', 'Checking for a saved dataset index…');
   try {
-    const { session: saved } = await request('/api/dataset/session');
-    if (saved) {
-      showRestoredSession(saved);
-      return;
+    let sessionId = activeSession;
+    if (!sessionId) {
+      const { session: saved } = await request('/api/dataset/session');
+      if (saved) {
+        showRestoredSession(saved);
+        return;
+      }
+      const created = await createKnowledgeBaseRecord('Server dataset');
+      sessionId = created.session_id;
+      activateSession(sessionId, [], created.documents);
     }
     show('session-status', 'Loading and indexing the server dataset…');
-    const session = await request('/api/sessions', { method: 'POST' });
-    const started = await request(`/api/sessions/${session.session_id}/dataset`, { method: 'POST' });
+    const started = await request(`/api/sessions/${sessionId}/dataset`, { method: 'POST' });
     const result = started.job_id ? (await waitForJob(started.job_id)).result : started;
-    activateSession(session.session_id);
+    await refreshActiveKnowledgeBase();
     const skipped = result.skipped_files.length ? ` ${result.skipped_files.length} files skipped.` : '';
     show('session-status', `Dataset ready: ${result.added_documents} documents / ${result.added_chunks} chunks indexed.${skipped}`);
   } catch (e) { showIndexError(e); }
@@ -143,21 +159,208 @@ function startConversation(id) {
     .map(byte => byte.toString(16).padStart(2, '0')).join('');
   try { sessionStorage.setItem(conversationKey(), conversationId); } catch {}
 }
-function activateSession(sessionId, history = []) {
+async function loadKnowledgeBases(selectedId = activeSession) {
+  const { sessions } = await request('/api/sessions');
+  knowledgeBases = sessions;
+  const select = $('knowledge-base-select');
+  const options = [new Option('General chat', '')];
+  for (const session of knowledgeBases) {
+    const option = new Option(`${session.name} · ${session.documents.length} files`, session.session_id);
+    options.push(option);
+  }
+  select.replaceChildren(...options);
+  const selected = knowledgeBases.some(session => session.session_id === selectedId) ? selectedId : '';
+  select.value = selected;
+  $('knowledge-base-delete').disabled = !selected;
+  return knowledgeBases;
+}
+async function createKnowledgeBaseRecord(name) {
+  const query = new URLSearchParams({ name });
+  const session = await request(`/api/sessions?${query}`, { method: 'POST' });
+  await loadKnowledgeBases(session.session_id);
+  return session;
+}
+function renderDocumentLibrary(documents = []) {
+  const list = $('document-library-list');
+  list.replaceChildren();
+  if (!activeSession) {
+    show('document-library-status', 'Select a knowledge base to view its files.');
+    return;
+  }
+  show('document-library-status', documents.length ? `${documents.length} indexed document${documents.length === 1 ? '' : 's'}.` : 'No documents in this knowledge base yet.');
+  for (const document of documents) {
+    const item = resultNode('li', 'document-library-entry');
+    const details = document.pages === 1 ? '1 page' : `${document.pages} pages`;
+    const content = resultNode('div');
+    content.append(resultNode('strong', null, document.name), resultNode('span', null, `${details} · ${document.chunks} chunks`));
+    const remove = resultNode('button', 'button button-small button-danger document-delete', 'Remove');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', `Remove ${document.name}`);
+    remove.addEventListener('click', () => deleteIndexedDocument(document));
+    item.append(content, remove);
+    list.append(item);
+  }
+}
+function activateSession(sessionId, history = [], documents = []) {
   const currentId = activeSession === sessionId ? conversationId : null;
   activeSession = sessionId;
   try { sessionStorage.setItem(sessionKey, sessionId); } catch {}
+  $('knowledge-base-select').value = sessionId;
+  $('knowledge-base-delete').disabled = false;
+  renderDocumentLibrary(documents);
   const latestId = history.findLast(turn => conversationIdPattern.test(turn.conversation_id))?.conversation_id;
   startConversation(currentId ?? savedConversationId() ?? latestId);
   show('chat-intro', 'AI can make mistakes. Verify important information.');
   renderConversation(history.filter(turn => turn.conversation_id === conversationId));
   chatStatus('');
+  loadConversations();
 }
 function showRestoredSession(session) {
-  activateSession(session.session_id, session.history);
-  show('session-status', `Reused saved index for ${session.documents.length} documents.`);
+  activateSession(session.session_id, session.history, session.documents);
+  show('session-status', `Using ${session.name} with ${session.documents.length} indexed documents.`);
 }
+async function refreshActiveKnowledgeBase() {
+  if (!activeSession) return;
+  const sessionId = activeSession;
+  const session = await request(`/api/sessions/${sessionId}`);
+  if (activeSession !== sessionId) return;
+  await loadKnowledgeBases(sessionId);
+  if (activeSession !== sessionId) return;
+  activateSession(session.session_id, session.history, session.documents);
+}
+async function deleteIndexedDocument(document) {
+  const sessionId = activeSession;
+  if (!sessionId || !window.confirm(`Remove "${document.name}" from this knowledge base?`)) return;
+  show('document-library-status', `Removing ${document.name}…`);
+  try {
+    await request(`/api/sessions/${sessionId}/documents/${document.sha256}`, { method: 'DELETE' });
+    if (activeSession !== sessionId) return;
+    await refreshActiveKnowledgeBase();
+    show('session-status', `${document.name} was removed from the knowledge base.`);
+  } catch (error) {
+    show('document-library-status', `Could not remove document: ${error.message}`);
+  }
+}
+async function loadConversations() {
+  const status = $('conversation-list-status');
+  const list = $('conversation-list');
+  const pending = ++conversationListRequest;
+  const requestedSession = activeSession;
+  list.replaceChildren();
+  const params = new URLSearchParams();
+  if (requestedSession) params.set('session_id', requestedSession);
+  show('conversation-list-status', 'Loading chats…');
+  try {
+    const query = params.toString();
+    const { conversations } = await request(`/api/conversations${query ? `?${query}` : ''}`);
+    if (pending !== conversationListRequest || requestedSession !== activeSession) return;
+    if (!conversations.length) {
+      show('conversation-list-status', 'No saved chats yet.');
+      return;
+    }
+    show('conversation-list-status', `${conversations.length} saved chat${conversations.length === 1 ? '' : 's'}.`);
+    for (const conversation of conversations) {
+      const item = resultNode('li', 'conversation-entry');
+      const button = resultNode('button', null, conversation.title);
+      button.type = 'button';
+      button.title = `${conversation.title} · ${conversation.message_count} messages`;
+      if (conversation.conversation_id === conversationId) button.setAttribute('aria-current', 'true');
+      button.addEventListener('click', () => openConversation(conversation.conversation_id));
+      item.append(button);
+      list.append(item);
+    }
+  } catch (error) {
+    if (pending === conversationListRequest && requestedSession === activeSession) {
+      show('conversation-list-status', `Could not load chat history: ${error.message}`);
+    }
+  }
+}
+async function openConversation(id) {
+  const requestedSession = activeSession;
+  const params = new URLSearchParams();
+  if (requestedSession) params.set('session_id', requestedSession);
+  const query = params.toString();
+  try {
+    const { history } = await request(`/api/conversations/${id}${query ? `?${query}` : ''}`);
+    if (requestedSession !== activeSession) return;
+    startConversation(id);
+    renderConversation(history);
+    chatStatus('');
+    loadConversations();
+  } catch (error) {
+    chatStatus(`Could not open this conversation: ${error.message}`, true);
+  }
+}
+$('knowledge-base-create').addEventListener('click', async () => {
+  const name = $('knowledge-base-name').value.trim();
+  if (!name) {
+    show('knowledge-base-status', 'Enter a name for the knowledge base.');
+    return;
+  }
+  busy('knowledge-base-create', true);
+  show('knowledge-base-status', 'Creating knowledge base…');
+  try {
+    const created = await createKnowledgeBaseRecord(name);
+    activateSession(created.session_id, [], created.documents);
+    $('knowledge-base-name').value = '';
+    show('knowledge-base-status', `${name} is ready.`);
+  } catch (error) {
+    show('knowledge-base-status', `Could not create knowledge base: ${error.message}`);
+  } finally {
+    busy('knowledge-base-create', false);
+  }
+});
+$('knowledge-base-name').addEventListener('keydown', event => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    $('knowledge-base-create').click();
+  }
+});
+$('knowledge-base-select').addEventListener('change', async event => {
+  const sessionId = event.target.value;
+  if (!sessionId) {
+    activeSession = null;
+    try { sessionStorage.removeItem(sessionKey); } catch {}
+    $('knowledge-base-delete').disabled = true;
+    renderDocumentLibrary();
+    show('session-status', 'General chat selected. Upload or select a knowledge base to ask about documents.');
+    await restoreGeneralChat();
+    return;
+  }
+  show('knowledge-base-status', 'Opening knowledge base…');
+  try {
+    const session = await request(`/api/sessions/${sessionId}`);
+    activateSession(session.session_id, session.history, session.documents);
+    show('knowledge-base-status', '');
+    show('session-status', `${session.name} is ready.`);
+  } catch (error) {
+    show('knowledge-base-status', `Could not open knowledge base: ${error.message}`);
+    await loadKnowledgeBases();
+  }
+});
+$('knowledge-base-delete').addEventListener('click', async () => {
+  if (!activeSession) return;
+  const selected = knowledgeBases.find(session => session.session_id === activeSession);
+  const name = selected?.name || 'this knowledge base';
+  if (!window.confirm(`Permanently delete "${name}" and all its documents and chat history?`)) return;
+  busy('knowledge-base-delete', true);
+  try {
+    await request(`/api/sessions/${activeSession}`, { method: 'DELETE' });
+    activeSession = null;
+    try { sessionStorage.removeItem(sessionKey); } catch {}
+    await loadKnowledgeBases();
+    renderDocumentLibrary();
+    await restoreGeneralChat();
+    show('session-status', `${name} was deleted.`);
+  } catch (error) {
+    show('knowledge-base-status', `Could not delete knowledge base: ${error.message}`);
+  } finally {
+    $('knowledge-base-delete').disabled = !activeSession;
+  }
+});
 async function restoreGeneralChat() {
+  renderConversation([]);
+  loadConversations();
   const savedId = savedConversationId();
   startConversation(savedId);
   if (savedId) {
@@ -181,23 +384,26 @@ async function restoreSession() {
       sessionKey = `edis.activeSession.${account.account_id}`;
       $('sign-out').hidden = false;
     }
+    await loadKnowledgeBases();
     let sessionId;
     try { sessionId = sessionStorage.getItem(sessionKey); } catch {}
-    if (sessionId && conversationIdPattern.test(sessionId)) {
-      try {
-        const session = await request(`/api/sessions/${sessionId}`);
-        if (session.documents.length) {
-          showRestoredSession(session);
-          return;
-        }
-      } catch (error) {
-        if (error.status !== 404) throw error;
-      }
+    if (sessionId && knowledgeBases.some(session => session.session_id === sessionId)) {
+      const session = await request(`/api/sessions/${sessionId}`);
+      showRestoredSession(session);
+      return;
+    }
+    if (sessionId) {
       try { sessionStorage.removeItem(sessionKey); } catch {}
     }
     const { session } = await request('/api/dataset/session');
     if (session) showRestoredSession(session);
-    else await restoreGeneralChat();
+    else {
+      activeSession = null;
+      $('knowledge-base-select').value = '';
+      $('knowledge-base-delete').disabled = true;
+      renderDocumentLibrary();
+      await restoreGeneralChat();
+    }
   } catch (error) {
     chatStatus(`Could not restore your session: ${error.message}`, true);
   } finally {
@@ -262,6 +468,7 @@ $('new-chat-btn').addEventListener('click', () => {
   if ($('new-chat-btn').disabled) return;
   startConversation();
   renderConversation([]);
+  loadConversations();
   chatStatus('');
   $('question').value = '';
   $('question').focus();
@@ -300,6 +507,7 @@ async function askQuestion() {
     fillChatMessage(reply, result.answer, result.sources);
     if (atBottom) transcript.scrollTop += reply.getBoundingClientRect().top - transcript.getBoundingClientRect().top;
     chatStatus('');
+    loadConversations();
   } catch (e) {
     reply.remove();
     chatStatus(`Could not answer: ${e.message}`, true);

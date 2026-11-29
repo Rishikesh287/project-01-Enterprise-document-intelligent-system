@@ -118,6 +118,50 @@ class IndexService:
             self._delete_legacy_parsed(manifest)
             self.warehouse.delete(sid, owner)
 
+    def delete_document(self, sid: str, owner: str, document_hash: str) -> None:
+        with self.warehouse.index_locks.hold(sid):
+            from chromadb.errors import NotFoundError
+
+            manifest = self.warehouse.owned(sid, owner)
+            document = next(
+                (item for item in manifest["documents"] if item["sha256"] == document_hash),
+                None,
+            )
+            if document is None:
+                raise HTTPException(status_code=404, detail="Document not found")
+
+            try:
+                collection = self._client().get_collection(
+                    self._collection_name(sid), embedding_function=None,
+                )
+                collection.delete(where={"sha256": document_hash})
+            except NotFoundError:
+                pass
+
+            source = self.warehouse.path(sid) / (
+                f"{document_hash}{Path(document['name']).suffix.lower()}"
+            )
+            parsed = self.warehouse.path(sid) / "parsed" / (
+                f"{Path(document['name']).stem[:48]}_{document_hash[:16]}.json"
+            )
+            for path in (source, parsed):
+                if path.is_symlink():
+                    raise HTTPException(status_code=500, detail="Stored document path is invalid.")
+                path.unlink(missing_ok=True)
+
+            manifest["documents"] = [
+                item for item in manifest["documents"] if item["sha256"] != document_hash
+            ]
+            manifest.pop("dataset_key", None)
+            if not manifest["documents"]:
+                try:
+                    self._client().delete_collection(self._collection_name(sid))
+                except NotFoundError:
+                    pass
+                manifest.pop("vector_backend", None)
+                manifest.pop("embedding_profile", None)
+            self.warehouse.save_manifest(manifest)
+
     def _delete_legacy_parsed(self, manifest: SessionManifest) -> None:
         timestamp = datetime.fromisoformat(manifest["created_at"]).astimezone()
         folder = self.settings.output_dir / timestamp.strftime("%Y-%m-%d_%H-%M-%S_%f")

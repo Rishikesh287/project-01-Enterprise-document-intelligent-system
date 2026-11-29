@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from app.ai_module.document_chat import DocumentChatService
 from app.ai_module.schemas import AskRequest, ChatResponse, SourceHit
 from app.config.config import Settings
+from app.security import SESSION_RE
 from app.services.session_storage import SessionStorage, StoredMessage
 
 
@@ -38,6 +39,50 @@ class ConversationService:
         with self.warehouse.general_chat_lock:
             history = self.warehouse.read_history(self.warehouse.general_history_path(user))
         return self._conversation(history, conversation_id)
+
+    def list_conversations(self, user: str, sid: str | None = None) -> list[dict]:
+        if sid is None:
+            with self.warehouse.general_chat_lock:
+                history = self.warehouse.read_history(self.warehouse.general_history_path(user))
+        else:
+            self.warehouse.owned(sid, user)
+            history = self.read_document_history(sid)
+
+        conversations: dict[str, dict] = {}
+        for index, turn in enumerate(history):
+            conversation_id = turn.get("conversation_id")
+            if not isinstance(conversation_id, str) or not SESSION_RE.fullmatch(conversation_id):
+                continue
+            entry = conversations.setdefault(conversation_id, {
+                "conversation_id": conversation_id,
+                "title": "New chat",
+                "message_count": 0,
+                "_last_message_index": index,
+            })
+            entry["message_count"] += 1
+            entry["_last_message_index"] = index
+            if turn["role"] == "user" and entry["title"] == "New chat":
+                entry["title"] = turn["content"].strip()[:80] or "New chat"
+        return [
+            {key: value for key, value in entry.items() if not key.startswith("_")}
+            for entry in sorted(
+                conversations.values(),
+                key=lambda item: item["_last_message_index"],
+                reverse=True,
+            )
+        ]
+
+    def get_conversation(
+        self, user: str, conversation_id: str, sid: str | None = None,
+    ) -> list[StoredMessage]:
+        if sid is None:
+            history = self.general_chat_history(user, conversation_id)
+        else:
+            self.warehouse.owned(sid, user)
+            history = self._conversation(self.read_document_history(sid), conversation_id)
+        if not history:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        return history
 
     def direct_chat(self, data: AskRequest, user: str | None = None) -> ChatResponse:
         if user is None or data.conversation_id is None:

@@ -126,6 +126,30 @@ def test_session_deletion_removes_current_and_owned_legacy_parsed_copies(index):
     assert (legacy / "unrelated.json").exists()
 
 
+def test_individual_document_deletion_removes_only_its_index_and_files(index):
+    portal, store, sid, chroma = index
+    first = ParsedDocument("first.txt", b"First document", [Page(1, "First document")])
+    second = ParsedDocument("second.txt", b"Second document", [Page(1, "Second document")])
+    portal.ingest(sid, "owner", [first, second])
+    manifest = store.owned(sid, "owner")
+    first_record = next(item for item in manifest["documents"] if item["name"] == "first.txt")
+    source_path = store.path(sid) / f"{first_record['sha256']}.txt"
+    parsed_path = (
+        store.path(sid) / "parsed" /
+        f"first_{first_record['sha256'][:16]}.json"
+    )
+    assert source_path.exists() and parsed_path.exists()
+
+    portal.index.delete_document(sid, "owner", first_record["sha256"])
+
+    remaining = store.owned(sid, "owner")["documents"]
+    assert [item["name"] for item in remaining] == ["second.txt"]
+    assert not source_path.exists() and not parsed_path.exists()
+    collection = chroma.get_collection(portal.index._collection_name(sid), embedding_function=None)
+    assert collection.get(where={"sha256": first_record["sha256"]})["ids"] == []
+    assert collection.get(where={"sha256": remaining[0]["sha256"]})["ids"]
+
+
 def test_retrieval_filters_weak_matches_and_reranks_candidates(index):
     portal, _, sid, _ = index
     doc = ParsedDocument("report.txt", b"Document content", [Page(1, "Document content")])

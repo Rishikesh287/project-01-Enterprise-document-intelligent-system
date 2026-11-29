@@ -251,6 +251,11 @@ def test_general_chat_memory_survives_restart_and_is_isolated(tmp_path):
         history = client.get(history_url, headers=owner)
         assert history.headers["Cache-Control"] == "no-store"
         assert [turn["content"] for turn in history.json()["history"]] == ["Remember the name Nila", "OK"]
+        listed = client.get("/api/conversations", headers=owner)
+        assert listed.headers["Cache-Control"] == "no-store"
+        assert listed.json()["conversations"][0]["title"] == "Remember the name Nila"
+        reopened = client.get(f"/api/conversations/{conversation}", headers=owner)
+        assert [turn["content"] for turn in reopened.json()["history"]] == ["Remember the name Nila", "OK"]
         assert client.get(history_url, headers=other).json() == {"history": []}
         assert client.get("/api/chat/history/invalid", headers=owner).status_code == 400
         for conversation_id in (conversation, fresh_conversation):
@@ -261,6 +266,30 @@ def test_general_chat_memory_survives_restart_and_is_isolated(tmp_path):
         assert [turn["content"] for turn in reply.call_args_list[0].kwargs["history"]] == ["Remember the name Nila", "OK"]
         assert reply.call_args_list[1].kwargs["history"] == []
         assert len(client.get(history_url, headers=owner).json()["history"]) == 4
+
+
+def test_conversation_history_can_be_listed_and_reopened(session):
+    portal, session_id = session
+    first_id, second_id = "a" * 32, "b" * 32
+    with patch.object(portal.document_chat, "general_reply", return_value="OK"):
+        portal.direct_chat(AskRequest(question="First general question", conversation_id=first_id), "owner")
+        portal.direct_chat(AskRequest(question="Second general question", conversation_id=second_id), "owner")
+    portal.warehouse.write_json(portal.warehouse.path(session_id) / "history.json", [
+        {"role": "user", "content": "Document question", "conversation_id": first_id},
+        {"role": "assistant", "content": "Document reply", "conversation_id": first_id},
+    ])
+
+    assert portal.list_conversations("owner") == [
+        {"conversation_id": second_id, "title": "Second general question", "message_count": 2},
+        {"conversation_id": first_id, "title": "First general question", "message_count": 2},
+    ]
+    assert portal.list_conversations("owner", session_id) == [
+        {"conversation_id": first_id, "title": "Document question", "message_count": 2},
+    ]
+    assert portal.get_conversation("owner", first_id, session_id)[0]["content"] == "Document question"
+    with pytest.raises(HTTPException) as error:
+        portal.list_conversations("another-user", session_id)
+    assert error.value.status_code == 404
 
 
 def test_document_conversations_stay_separate_from_general_memory(session):

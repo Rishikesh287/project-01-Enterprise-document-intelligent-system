@@ -70,8 +70,11 @@ class PortalService:
         self.result_reviews = ResultReviewStore(settings.storage_root / "result_reviews")
         self.instructions = InstructionDefaultsStore(settings.storage_root / "instruction_defaults")
 
-    def create_session(self, user: str) -> dict:
-        return self.warehouse.create(user)
+    def create_session(self, user: str, name: str = "My Knowledge Base") -> dict:
+        return self.warehouse.create(user, name)
+
+    def list_knowledge_bases(self, user: str) -> list[dict]:
+        return self.warehouse.list_owned(user)
 
     def session_detail(self, sid: str, user: str) -> dict:
         with self.warehouse.lock:
@@ -136,6 +139,14 @@ class PortalService:
 
     def general_chat_history(self, user: str, conversation_id: str) -> list[StoredMessage]:
         return self.conversations.general_chat_history(user, conversation_id)
+
+    def list_conversations(self, user: str, sid: str | None = None) -> list[dict]:
+        return self.conversations.list_conversations(user, sid)
+
+    def get_conversation(
+        self, user: str, conversation_id: str, sid: str | None = None,
+    ) -> list[StoredMessage]:
+        return self.conversations.get_conversation(user, conversation_id, sid)
 
     def direct_chat(self, data: AskRequest, user: str | None = None) -> ChatResponse:
         return self.conversations.direct_chat(data, user)
