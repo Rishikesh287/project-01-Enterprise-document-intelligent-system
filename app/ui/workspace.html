@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=my-reports-1" />
+  <link rel="stylesheet" href="/static/styles.css?v=downloads-preview-1" />
 </head>
 <body>
   <header class="site-header">
@@ -230,11 +230,20 @@
       </div>
   </main>
 
+  <dialog id="source-preview-dialog" class="source-preview-dialog" aria-labelledby="source-preview-title">
+    <div class="source-preview-head">
+      <h2 id="source-preview-title">Source preview</h2>
+      <button id="source-preview-close" class="button button-small button-secondary" type="button">Close</button>
+    </div>
+    <p id="source-preview-status" class="source-preview-status" role="status"></p>
+    <pre id="source-preview-text" class="source-preview-text"></pre>
+  </dialog>
+
   <div id="processing-status" class="processing-status" role="status" aria-live="polite" hidden>
     <span class="processing-spinner" aria-hidden="true"></span>
     <span id="processing-message"></span>
   </div>
 
-  <script src="/static/app.js?v=background-jobs-1"></script>
+  <script src="/static/app.js?v=downloads-preview-1"></script>
 </body>
 </html>

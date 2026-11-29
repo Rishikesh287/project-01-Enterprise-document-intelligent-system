@@ -1,23 +1,29 @@
 """Conversation routing and history for general and document chat."""
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 
 from fastapi import HTTPException
 
 from app.ai_module.document_chat import DocumentChatService
 from app.ai_module.schemas import AskRequest, ChatResponse, SourceHit
+from app.ai_module.retrieval import IndexService
 from app.config.config import Settings
 from app.security import SESSION_RE
 from app.services.session_storage import SessionStorage, StoredMessage
 
 
 class ConversationService:
-    def __init__(self, settings: Settings, warehouse: SessionStorage, document_chat: DocumentChatService, graph):
+    def __init__(
+        self, settings: Settings, warehouse: SessionStorage, document_chat: DocumentChatService,
+        graph, index: IndexService,
+    ):
         self.settings = settings
         self.warehouse = warehouse
         self.document_chat = document_chat
         self.document_chat_graph = graph
+        self.index = index
 
     def read_document_history(self, sid: str) -> list[StoredMessage]:
         history = self.warehouse.read_history(self.warehouse.path(sid) / "history.json")
@@ -96,6 +102,33 @@ class ConversationService:
                 self._save_chat_turns(path, self.warehouse.read_history(path), data, result)
         return result
 
+    def direct_chat_stream(self, data: AskRequest, user: str) -> Iterator[dict]:
+        if data.conversation_id is None:
+            yield from self._general_chat_stream(data, user, [])
+            return
+
+        with self.warehouse.conversation_locks.hold(("general", user, data.conversation_id)):
+            path = self.warehouse.general_history_path(user)
+            history = self.general_chat_history(user, data.conversation_id)
+            yield from self._general_chat_stream(data, user, history, path)
+
+    def _general_chat_stream(
+        self, data: AskRequest, user: str, history: list[StoredMessage], path: Path | None = None,
+    ) -> Iterator[dict]:
+        response = None
+        for event in self.document_chat.general_reply_events(data.question, history, []):
+            if event["type"] == "route":
+                if event["answer"] is not None:
+                    response = self._general_chat_response(event["answer"])
+            else:
+                yield event
+        if response is None:
+            raise HTTPException(409, "Use Load Dataset or Upload Documents before asking about files.")
+        if path is not None:
+            with self.warehouse.general_chat_lock:
+                self._save_chat_turns(path, self.warehouse.read_history(path), data, response)
+        yield {"type": "done", "response": response.model_dump(mode="json")}
+
     def _answer_general_chat(self, question: str, history: list[StoredMessage]) -> ChatResponse:
         answer = self.document_chat.general_reply(question, history=history, documents=[])
         if answer is None:
@@ -149,7 +182,7 @@ class ConversationService:
                     sources=[
                         SourceHit(
                             document=hit["document"], page=hit["page"],
-                            score=hit["score"], excerpt=hit["text"][:350],
+                            score=hit["score"], excerpt=hit["text"][:350], sha256=hit.get("sha256"),
                         )
                         for hit in state["cited_hits"]
                     ],
@@ -161,3 +194,56 @@ class ConversationService:
                     raise HTTPException(409, "The knowledge base changed during this reply. Send your question again.")
                 self._save_chat_turns(path, self.read_document_history(sid), data, result)
         return result
+
+    def chat_stream(self, sid: str, user: str, data: AskRequest) -> Iterator[dict]:
+        with self.warehouse.conversation_locks.hold(("document", sid, data.conversation_id)):
+            with self.warehouse.lock:
+                manifest = self.warehouse.owned(sid, user)
+                conversation = self._conversation(self.read_document_history(sid), data.conversation_id)
+            path = self.warehouse.path(sid) / "history.json"
+
+            general_response = None
+            for event in self.document_chat.general_reply_events(
+                data.question, conversation, [doc["name"] for doc in manifest["documents"]],
+            ):
+                if event["type"] == "route":
+                    if event["answer"] is not None:
+                        general_response = self._general_chat_response(event["answer"], sid)
+                else:
+                    yield event
+
+            if general_response is not None:
+                result = general_response
+            else:
+                history = [turn for turn in conversation if turn.get("answer_kind") != "general"]
+                query = self.document_chat.rewrite_query(data.question, history)
+                hits = self.index.search(sid, user, query, k=data.top_k)
+                if not hits and query != data.question:
+                    hits = self.index.search(sid, user, data.question, k=data.top_k)
+
+                complete = None
+                for event in self.document_chat.answer_events(data.question, hits, history):
+                    if event["type"] == "complete":
+                        complete = event
+                    else:
+                        yield event
+                if complete is None:
+                    raise RuntimeError("The streamed document answer did not complete.")
+                result = ChatResponse(
+                    answer=complete["answer"],
+                    sources=[
+                        SourceHit(
+                            document=hit["document"], page=hit["page"],
+                            score=hit["score"], excerpt=hit["text"][:350], sha256=hit.get("sha256"),
+                        )
+                        for hit in complete["cited_hits"]
+                    ],
+                    session_id=sid,
+                    mode=self.settings.chat_provider,
+                )
+
+            with self.warehouse.lock:
+                if self.warehouse.owned(sid, user) != manifest:
+                    raise HTTPException(409, "The knowledge base changed during this reply. Send your question again.")
+                self._save_chat_turns(path, self.read_document_history(sid), data, result)
+            yield {"type": "done", "response": result.model_dump(mode="json")}

@@ -5,9 +5,10 @@
 ### Document Chat
 - General AI chat and conversational chat with one or more uploaded documents.
 - Supports PDF, DOCX, and TXT files, drag-and-drop upload, multiple-file upload, and the predefined server dataset.
-- Organizes uploaded documents into named knowledge bases, with a Document Library to review files and remove individual documents.
-- Reuses previously indexed datasets and lists saved chats so users can reopen conversations and continue contextual follow-ups.
-- Supports **New Chat**, source filenames, page numbers, evidence excerpts, no-evidence responses, and user-specific isolation.
+- Lets users create and switch between named knowledge bases; the Document Library lists indexed files and supports individual deletion.
+- Reuses previously indexed datasets and provides Chat History to reopen conversations and continue contextual follow-ups.
+- Streams chat replies as they are generated. Citations show source filenames, page numbers, and evidence excerpts; preview a cited page's extracted text with the matching excerpt highlighted when available.
+- Supports **New Chat**, no-evidence responses, and user-specific isolation.
 
 ### Analysis and Summary
 - Generates titles, summaries, keywords, language metadata, and page counts for uploaded documents.
@@ -22,6 +23,7 @@
 ### My Reports
 - Lists, searches, filters, paginates, and opens saved analysis and comparison reports.
 - Shows review status, reviewer feedback, source filenames, report details, and revision history.
+- Downloads saved analysis and comparison reports as PDF or Word (`.docx`) documents.
 - Keeps reports isolated by account and allows saved reports to be opened without another LLM call.
 
 ### Authentication

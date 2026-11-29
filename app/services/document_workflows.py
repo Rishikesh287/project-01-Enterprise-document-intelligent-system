@@ -1,6 +1,7 @@
 """Application orchestration, avoiding stateful LLM chains stored in global variables."""
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
@@ -62,7 +63,9 @@ class PortalService:
             chat_models = ModelProvider(settings, provider=settings.chat_provider)
         self.document_chat = DocumentChatService(settings, chat_models)
         self.document_chat_graph = build_document_chat_graph(self.document_chat, self.index)
-        self.conversations = ConversationService(settings, self.warehouse, self.document_chat, self.document_chat_graph)
+        self.conversations = ConversationService(
+            settings, self.warehouse, self.document_chat, self.document_chat_graph, self.index,
+        )
         self.document_ingestion = DocumentIngestionService(settings)
         self.document_analysis = DocumentAnalysisService(settings, self.models)
         self.document_compare = DocumentCompareService(settings, self.document_analysis)
@@ -153,6 +156,12 @@ class PortalService:
 
     def chat(self, sid: str, user: str, data: AskRequest) -> ChatResponse:
         return self.conversations.chat(sid, user, data)
+
+    def direct_chat_stream(self, data: AskRequest, user: str) -> Iterator[dict]:
+        return self.conversations.direct_chat_stream(data, user)
+
+    def chat_stream(self, sid: str, user: str, data: AskRequest) -> Iterator[dict]:
+        return self.conversations.chat_stream(sid, user, data)
 
     def analyze(self, doc: ParsedDocument, custom_instructions: str = ""):
         return self.document_analysis.analyze(doc, custom_instructions)

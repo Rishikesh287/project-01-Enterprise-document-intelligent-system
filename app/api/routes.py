@@ -1,13 +1,15 @@
 """Small, documented FastAPI interface; no path traversal or exception detail leakage."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+import json
 from time import perf_counter
-from typing import Annotated
+from typing import Annotated, Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from structlog import get_logger
 
@@ -21,6 +23,7 @@ from app.ai_module.schemas import (
 from app.security import current_user, get_settings, require_session_id
 from app.ai_module.document_ingestion import read_upload_bytes
 from app.services.document_workflows import PortalService
+from app.services.report_export import export_report
 
 router = APIRouter(prefix="/api", tags=["Document Portal"])
 logger = get_logger(LOGGER_NAME)
@@ -88,6 +91,31 @@ def document_job_result(run: Callable[[], tuple[DocumentAnalysis | CompareRespon
     return {"result": result.model_dump(mode="json"), "review_id": review_id}
 
 
+def _chat_event_stream(events: Iterator[dict], operation: str, label: str) -> StreamingResponse:
+    def encode(event: dict) -> str:
+        return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+    def generate():
+        try:
+            with track_operation(operation, label):
+                for event in events:
+                    yield encode(event)
+        except HTTPException as error:
+            yield encode({"type": "error", "message": error.detail})
+        except Exception as error:
+            logger.exception(
+                "chat_stream_failed", error_type=type(error).__name__,
+                message="The chat stream ended unexpectedly.",
+            )
+            yield encode({"type": "error", "message": "The reply could not be completed. Please try again."})
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
 @router.get("/health")
 def health() -> dict:
     return {"status": "ok", "service": "document-portal-v2"}
@@ -148,6 +176,24 @@ def delete_document(session_id: str, document_hash: str, user: User, portal: Por
     return Response(status_code=204)
 
 
+@router.get("/sessions/{session_id}/documents/{document_hash}/pages/{page}")
+def document_source_page(
+    session_id: str,
+    document_hash: str,
+    page: int,
+    user: User,
+    portal: Portal,
+    response: Response,
+) -> dict:
+    session_id = require_session_id(session_id)
+    if not document_hash.isascii() or len(document_hash) != 64 or any(
+        character not in "0123456789abcdef" for character in document_hash
+    ):
+        raise HTTPException(status_code=400, detail="Invalid document ID")
+    response.headers["Cache-Control"] = "no-store"
+    return portal.index.document_page(session_id, user, document_hash, page)
+
+
 
 @router.post("/sessions/{session_id}/documents", response_model=None, responses={202: {"description": "Indexing job queued"}})
 async def upload_documents(
@@ -192,10 +238,29 @@ def chat(session_id: str, data: AskRequest, user: MeteredUser, portal: Portal) -
     with track_operation("document_chat", "Document chat"):
         return portal.chat(require_session_id(session_id), user, data)
 
+
+@router.post("/sessions/{session_id}/chat/stream")
+def stream_document_chat(
+    session_id: str, data: AskRequest, user: MeteredUser, portal: Portal,
+) -> StreamingResponse:
+    return _chat_event_stream(
+        portal.chat_stream(require_session_id(session_id), user, data),
+        "document_chat", "Document chat",
+    )
+
+
 @router.post("/chat", response_model=ChatResponse)
 def direct_chat(data: AskRequest, user: MeteredUser, portal: Portal) -> ChatResponse:
     with track_operation("document_chat", "General chat"):
         return portal.direct_chat(data, user)
+
+
+@router.post("/chat/stream")
+def stream_direct_chat(data: AskRequest, user: MeteredUser, portal: Portal) -> StreamingResponse:
+    return _chat_event_stream(
+        portal.direct_chat_stream(data, user),
+        "document_chat", "General chat",
+    )
 
 
 @router.get("/chat/history/{conversation_id}")
@@ -307,6 +372,32 @@ def list_reports(
 def saved_report(review_id: str, user: User, portal: Portal, response: Response) -> SavedReport:
     response.headers["Cache-Control"] = "no-store"
     return portal.result_reviews.get_report(review_id, user)
+
+
+@router.get("/reports/{review_id}/download")
+def download_report(
+    review_id: str,
+    user: User,
+    portal: Portal,
+    format: Literal["pdf", "docx"] = Query("pdf"),
+) -> Response:
+    report = portal.result_reviews.get_report(review_id, user)
+    content = export_report(report, format)
+    filename = f"{report.workflow}_report_{report.review_id[:8]}.{format}"
+    media_type = (
+        "application/pdf" if format == "pdf"
+        else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    )
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": (
+                f'attachment; filename="{filename}"; filename*=UTF-8\'\'{quote(filename)}'
+            ),
+        },
+    )
 
 
 @router.put("/reviews/{review_id}", response_model=ResultReview)

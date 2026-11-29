@@ -252,6 +252,16 @@ textarea::placeholder { color: #657590; }
 .source { padding: .42rem .6rem; border: 1px solid var(--line); border-radius: .55rem; background: #0d182c; }
 .source summary { color: #bbcff7; font-size: .72rem; cursor: pointer; }
 .source p { margin-top: .35rem; color: var(--muted-strong); font-size: .74rem; }
+.source-preview-dialog { width: min(52rem, calc(100% - 2rem)); max-height: min(85vh, 52rem); padding: 1.25rem; color: var(--text); border: 1px solid var(--line-strong); border-radius: 1rem; background: #0d1729; }
+.source-preview-dialog::backdrop { background: rgba(3, 8, 18, .78); backdrop-filter: blur(3px); }
+.source-preview-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
+.source-preview-head h2 { margin: 0; overflow-wrap: anywhere; font-size: 1rem; }
+.source-preview-status, .report-download-status { color: var(--muted-strong); font-size: .78rem; }
+.source-preview-text { max-height: 65vh; margin: .8rem 0 0; padding: 1rem; overflow: auto; border: 1px solid var(--line); border-radius: .7rem; background: var(--bg-soft); color: var(--muted-strong); white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.7; }
+.source-preview-text mark { border-radius: .2rem; background: #f6d365; color: #172033; }
+.report-downloads { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; padding: .8rem 0; border-bottom: 1px solid var(--line); }
+.report-download-status { flex-basis: 100%; margin: 0; }
+.report-download-status[data-error="true"] { color: #ff9aa6; }
 .single-workflow { display: grid; grid-template-columns: .9fr 1.1fr; gap: 1.25rem; }
 .single-workflow .tool-card > .button { width: 100%; margin-top: 1rem; }
 .output-card { min-height: 20rem; min-width: 0; }

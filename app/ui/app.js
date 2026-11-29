@@ -29,6 +29,49 @@ async function request(url, options = {}, { includeHeaders = false } = {}) {
   }
   return includeHeaders ? { data, headers: response.headers } : data;
 }
+async function streamRequest(url, body, onEvent) {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { ...headers(), 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: JSON.stringify(body),
+  });
+  if (response.status === 401 && accountEnabled) window.location.replace('/login');
+  if (!response.ok) {
+    let data = {};
+    try { data = await response.json(); } catch {}
+    throw new Error(data.detail || `HTTP ${response.status}`);
+  }
+  if (!response.body) throw new Error('The server did not start a chat stream.');
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  function dispatch(frame) {
+    const data = frame.split(/\r?\n/).find(line => line.startsWith('data: '))?.slice(6);
+    if (!data) return;
+    const event = JSON.parse(data);
+    if (event.type === 'error') throw new Error(event.message);
+    onEvent(event);
+  }
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+      let boundary;
+      while ((boundary = buffer.search(/\r?\n\r?\n/)) !== -1) {
+        const frame = buffer.slice(0, boundary);
+        const delimiter = buffer.slice(boundary).match(/^\r?\n\r?\n/)[0];
+        buffer = buffer.slice(boundary + delimiter.length);
+        dispatch(frame);
+      }
+      if (done) break;
+    }
+    if (buffer.trim()) dispatch(buffer);
+  } catch (error) {
+    await reader.cancel();
+    throw error;
+  }
+}
 async function waitForJob(jobId) {
   while (true) {
     const job = await request(`/api/jobs/${jobId}`);
@@ -435,6 +478,7 @@ function chatMessage(role) {
 }
 function fillChatMessage(bubble, text, sources = []) {
   bubble.querySelector('.typing-indicator')?.remove();
+  bubble.querySelectorAll('.chat-message-text, .sources').forEach(node => node.remove());
   bubble.append(resultNode('p', 'chat-message-text', text));
   if (!sources.length) return;
   const citations = resultNode('div', 'sources');
@@ -444,6 +488,10 @@ function fillChatMessage(bubble, text, sources = []) {
       resultNode('summary', null, `${source.document} · Page ${source.page}`),
       resultNode('p', null, source.excerpt)
     );
+    const preview = resultNode('button', 'button button-small button-secondary', 'Preview source page');
+    preview.type = 'button';
+    preview.addEventListener('click', () => previewSource(source));
+    card.append(preview);
     citations.append(card);
   }
   bubble.append(citations);
@@ -464,6 +512,44 @@ function renderConversation(history) {
   intro.hidden = history.length > 0;
   scrollChatToBottom();
 }
+function highlightSourceText(text, excerpt) {
+  const container = $('source-preview-text');
+  container.replaceChildren();
+  const needle = excerpt?.trim();
+  const index = needle ? text.toLocaleLowerCase().indexOf(needle.toLocaleLowerCase()) : -1;
+  if (index < 0) {
+    container.textContent = text || 'No extracted text is available for this page.';
+    return;
+  }
+  container.append(document.createTextNode(text.slice(0, index)));
+  const mark = document.createElement('mark');
+  mark.textContent = text.slice(index, index + needle.length);
+  container.append(mark, document.createTextNode(text.slice(index + needle.length)));
+}
+async function previewSource(source) {
+  const sessionId = activeSession;
+  const currentSession = knowledgeBases.find(session => session.session_id === sessionId);
+  const matches = currentSession?.documents.filter(document => document.name === source.document) || [];
+  const digest = source.sha256 || (matches.length === 1 ? matches[0].sha256 : null);
+  const dialog = $('source-preview-dialog');
+  show('source-preview-title', `${source.document} · Page ${source.page}`);
+  show('source-preview-status', 'Loading source page…');
+  $('source-preview-text').replaceChildren();
+  if (!sessionId || !digest) {
+    show('source-preview-status', 'This saved citation cannot be matched to a document in the selected knowledge base.');
+    dialog.showModal();
+    return;
+  }
+  dialog.showModal();
+  try {
+    const page = await request(`/api/sessions/${sessionId}/documents/${digest}/pages/${source.page}`);
+    show('source-preview-status', `Extracted text · Page ${page.page}`);
+    highlightSourceText(page.text, source.excerpt);
+  } catch (error) {
+    show('source-preview-status', `Could not preview this source: ${error.message}`);
+  }
+}
+$('source-preview-close').addEventListener('click', () => $('source-preview-dialog').close());
 $('new-chat-btn').addEventListener('click', () => {
   if ($('new-chat-btn').disabled) return;
   startConversation();
@@ -497,17 +583,35 @@ async function askQuestion() {
   transcript.append(userMessage, reply);
   scrollChatToBottom();
   try {
-    const url = activeSession ? `/api/sessions/${activeSession}/chat` : '/api/chat';
-    const result = await request(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question, top_k: 4, conversation_id: conversationId }),
+    const url = activeSession
+      ? `/api/sessions/${activeSession}/chat/stream`
+      : '/api/chat/stream';
+    let complete = false;
+    await streamRequest(url, { question, top_k: 4, conversation_id: conversationId }, event => {
+      if (event.type === 'delta') {
+        reply.querySelector('.typing-indicator')?.remove();
+        let text = reply.querySelector('.chat-message-text');
+        if (!text) {
+          text = resultNode('p', 'chat-message-text', '');
+          reply.append(text);
+        }
+        text.textContent += event.text;
+        scrollChatToBottom();
+      } else if (event.type === 'reset') {
+        reply.querySelector('.chat-message-text')?.remove();
+        reply.querySelector('.sources')?.remove();
+        if (!reply.querySelector('.typing-indicator')) reply.append(typing);
+      } else if (event.type === 'done') {
+        fillChatMessage(reply, event.response.answer, event.response.sources);
+        complete = true;
+        loadConversations();
+        scrollChatToBottom();
+      }
     });
+    if (!complete) throw new Error('The chat stream closed before the reply was complete.');
     const atBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 24;
-    fillChatMessage(reply, result.answer, result.sources);
     if (atBottom) transcript.scrollTop += reply.getBoundingClientRect().top - transcript.getBoundingClientRect().top;
     chatStatus('');
-    loadConversations();
   } catch (e) {
     reply.remove();
     chatStatus(`Could not answer: ${e.message}`, true);
@@ -637,6 +741,7 @@ async function generateDocumentResult(run, revisionOf = null) {
   const { data, headers } = await request(run.url, { method: 'POST', body }, { includeHeaders: true });
   const done = data.job_id ? await waitForJob(data.job_id) : { result: data, review_id: headers.get('X-Review-ID') };
   run.render(done.result);
+  addReportDownloadButtons($(run.outputId), done.review_id);
   addResultReview($(run.outputId), done.review_id, run);
 }
 
@@ -820,6 +925,50 @@ function reportListEntry(report) {
   return item;
 }
 
+function addReportDownloadButtons(container, reviewId) {
+  const actions = resultNode('div', 'report-downloads');
+  for (const [format, label] of [['pdf', 'Download PDF'], ['docx', 'Download Word']]) {
+    const button = resultNode('button', 'button button-small button-secondary', label);
+    button.type = 'button';
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      try {
+        const response = await fetch(`/api/reports/${reviewId}/download?format=${format}`, {
+          headers: headers(),
+        });
+        if (response.status === 401 && accountEnabled) window.location.replace('/login');
+        if (!response.ok) {
+          let data = {};
+          try { data = await response.json(); } catch {}
+          throw new Error(data.detail || `HTTP ${response.status}`);
+        }
+        const blob = await response.blob();
+        const disposition = response.headers.get('Content-Disposition') || '';
+        const encodedName = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+        const filename = encodedName ? decodeURIComponent(encodedName) : `report.${format}`;
+        const url = URL.createObjectURL(blob);
+        const link = resultNode('a');
+        link.href = url;
+        link.download = filename;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (error) {
+        status.textContent = `Could not download report: ${error.message}`;
+        status.dataset.error = 'true';
+      } finally {
+        button.disabled = false;
+      }
+    });
+    actions.append(button);
+  }
+  const status = resultNode('p', 'report-download-status');
+  status.setAttribute('role', 'status');
+  actions.append(status);
+  container.append(actions);
+}
+
 function searchReports() {
   const query = $('report-query').value.trim();
   const workflow = $('report-workflow').value;
@@ -864,6 +1013,7 @@ async function openSavedReport(reviewId) {
     if (report.workflow === 'analysis') renderAnalysis(report.result, first, output);
     else renderComparison(report.result, first, second, output);
 
+    addReportDownloadButtons(output, report.review_id);
     const metadata = [
       ['Generated', new Date(report.created_at).toLocaleString()],
       ['Review status', reportStatusLabels[report.status]],

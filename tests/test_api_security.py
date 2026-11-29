@@ -1,5 +1,6 @@
 import importlib
 import io
+import json
 import zipfile
 from dataclasses import replace
 from threading import Event
@@ -78,6 +79,58 @@ def test_named_knowledge_bases_are_listed_only_for_their_owner(build_app):
         assert client.post("/api/sessions?name=%20%20").status_code == 422
 
 
+def test_report_downloads_are_authenticated_and_owner_scoped(build_app):
+    app = build_app(auth_mode="sqlite")
+    result = DocumentAnalysis(
+        title="Policy summary", summary="Important policy details.", keywords=["renewal"],
+        language="en", page_count=1, mode="groq",
+    )
+    with TestClient(app) as alice, TestClient(app) as bob:
+        assert signup(alice, "alice").status_code == 204
+        assert signup(bob, "bob").status_code == 204
+        owner = alice.get("/api/auth/session").json()["account_id"]
+        review_id = app.state.portal.result_reviews.create(
+            owner, "analysis", [["policy.txt", "a" * 64]], result,
+        )
+
+        pdf = alice.get(f"/api/reports/{review_id}/download?format=pdf")
+        word = alice.get(f"/api/reports/{review_id}/download?format=docx")
+        assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF-")
+        assert pdf.headers["content-type"].startswith("application/pdf")
+        assert word.status_code == 200 and word.content.startswith(b"PK")
+        assert "attachment" in word.headers["content-disposition"]
+        assert bob.get(f"/api/reports/{review_id}/download?format=pdf").status_code == 404
+        assert alice.get(f"/api/reports/{review_id}/download?format=exe").status_code == 422
+
+
+def test_source_page_preview_is_owner_scoped(build_app):
+    app = build_app(auth_mode="sqlite")
+    digest = "b" * 64
+    with TestClient(app) as alice, TestClient(app) as bob:
+        assert signup(alice, "alice").status_code == 204
+        assert signup(bob, "bob").status_code == 204
+        owner = alice.get("/api/auth/session").json()["account_id"]
+        session_id = alice.post("/api/sessions?name=Policy").json()["session_id"]
+        portal = app.state.portal
+        manifest = portal.warehouse.owned(session_id, owner)
+        manifest["documents"] = [{"name": "policy.pdf", "sha256": digest, "pages": 1, "chunks": 1}]
+        portal.warehouse.save_manifest(manifest)
+        parsed = portal.warehouse.path(session_id) / "parsed" / f"policy_{digest[:16]}.json"
+        portal.warehouse.write_json(parsed, {
+            "session_id": session_id,
+            "filename": "policy.pdf",
+            "sha256": digest,
+            "pages": [{"number": 1, "text": "The renewal period is twelve months."}],
+        })
+
+        url = f"/api/sessions/{session_id}/documents/{digest}/pages/1"
+        preview = alice.get(url)
+        assert preview.status_code == 200
+        assert preview.json()["text"] == "The renewal period is twelve months."
+        assert bob.get(url).status_code == 404
+        assert alice.get(f"/api/sessions/{session_id}/documents/{digest}/pages/2").status_code == 404
+
+
 def test_valid_jwt_required_for_protected_api(build_app):
     secret = "test-secret-not-used-in-production" * 2
     app = build_app(app_env="production", auth_mode="jwt", jwt_secret=secret)
@@ -132,6 +185,29 @@ def test_rate_and_daily_quota_are_enforced_per_account(build_app, monkeypatch):
         assert quota.status_code == 429 and "Daily" in quota.json()["detail"]
         now[0] += 86400
         assert alice.post("/api/chat", json=question).status_code == 200
+
+
+def test_chat_stream_endpoint_returns_incremental_events(build_app):
+    from langchain_core.runnables import RunnableLambda
+
+    app = build_app(auth_mode="sqlite")
+    app.state.portal.document_chat.models._model = RunnableLambda(lambda _: "Hello there.")
+    with TestClient(app) as client:
+        assert signup(client, "alice").status_code == 204
+        response = client.post(
+            "/api/chat/stream",
+            json={"question": "Hi", "conversation_id": "c" * 32},
+        )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = [
+        json.loads(line[6:])
+        for line in response.text.splitlines()
+        if line.startswith("data: ")
+    ]
+    assert events[0] == {"type": "delta", "text": "Hello there."}
+    assert events[-1]["type"] == "done"
+    assert events[-1]["response"]["answer"] == "Hello there."
 
 
 def test_signin_attempt_limit_applies_per_client(build_app, monkeypatch):

@@ -162,6 +162,34 @@ class IndexService:
                 manifest.pop("embedding_profile", None)
             self.warehouse.save_manifest(manifest)
 
+    def document_page(self, sid: str, owner: str, document_hash: str, page_number: int) -> dict:
+        manifest = self.warehouse.owned(sid, owner)
+        document = next(
+            (item for item in manifest["documents"] if item["sha256"] == document_hash),
+            None,
+        )
+        if document is None:
+            raise HTTPException(status_code=404, detail="Document not found")
+
+        folder = self.warehouse.path(sid) / "parsed"
+        parsed = folder / f"{Path(document['name']).stem[:48]}_{document_hash[:16]}.json"
+        if folder.is_symlink() or parsed.is_symlink():
+            raise HTTPException(status_code=500, detail="Stored document path is invalid.")
+        stored = self.warehouse.read_json(parsed, fallback={})
+        if not isinstance(stored, dict) or stored.get("sha256") != document_hash:
+            raise HTTPException(status_code=404, detail="Source preview is not available")
+        page = next(
+            (item for item in stored.get("pages", []) if item.get("number") == page_number),
+            None,
+        )
+        if page is None:
+            raise HTTPException(status_code=404, detail="Source page not found")
+        return {
+            "document": document["name"],
+            "page": page_number,
+            "text": page["text"],
+        }
+
     def _delete_legacy_parsed(self, manifest: SessionManifest) -> None:
         timestamp = datetime.fromisoformat(manifest["created_at"]).astimezone()
         folder = self.settings.output_dir / timestamp.strftime("%Y-%m-%d_%H-%M-%S_%f")
@@ -315,7 +343,8 @@ class IndexService:
                 409, "The document index is missing. Use Load Dataset or Upload Documents to rebuild it.",
             ) from None
         hits = [
-            {"chunk_id": chunk_id, "document": metadata["document"], "page": metadata["page"],
+            {"chunk_id": chunk_id, "sha256": metadata.get("sha256", chunk_id.split(":", 1)[0]),
+             "document": metadata["document"], "page": metadata["page"],
              "text": document, "score": 1.0 - distance}
             for chunk_id, metadata, document, distance in zip(
                 result["ids"][0], result["metadatas"][0],

@@ -73,6 +73,55 @@ def test_empty_results_and_small_talk_use_existing_answers(session):
     assert greeting.answer_kind == "general"
 
 
+def test_general_chat_stream_emits_answer_deltas_and_persists_result(session):
+    portal, _ = session
+    conversation_id = "d" * 32
+
+    def chunks(_):
+        yield '{"intent":"general","answer":"Hel'
+        yield 'lo!"}'
+
+    portal.document_chat.models._model = RunnableLambda(chunks)
+    events = list(portal.direct_chat_stream(
+        AskRequest(question="Tell me a joke", conversation_id=conversation_id), "owner",
+    ))
+
+    assert [event["text"] for event in events if event["type"] == "delta"] == ["Hel", "lo!"]
+    assert events[-1]["response"]["answer"] == "Hello!"
+    assert portal.general_chat_history("owner", conversation_id)[-1]["content"] == "Hello!"
+
+
+def test_document_chat_stream_preserves_citations_for_preview(session):
+    portal, session_id = session
+    conversation_id = "e" * 32
+    document_hash = "f" * 64
+
+    def chunks(prompt):
+        system = prompt.to_messages()[0].content
+        if "Decide whether" in system:
+            yield '{"intent":"document","answer":null}'
+        else:
+            yield '{"answer":"Renewal'
+            yield ' is twelve months.","source_ids":[1]}'
+
+    portal.document_chat.models._model = RunnableLambda(chunks)
+    hits = [{
+        "document": "policy.pdf", "page": 2, "score": 0.9,
+        "text": "The renewal period is twelve months.", "sha256": document_hash,
+    }]
+    with patch.object(portal.index, "search", return_value=hits):
+        events = list(portal.chat_stream(
+            session_id, "owner",
+            AskRequest(question="What is the renewal period?", conversation_id=conversation_id),
+        ))
+
+    assert "".join(event["text"] for event in events if event["type"] == "delta") == "Renewal is twelve months."
+    source = events[-1]["response"]["sources"][0]
+    assert source["document"] == "policy.pdf"
+    assert source["page"] == 2
+    assert source["sha256"] == document_hash
+
+
 def test_missing_documents_error_leaves_history_empty(session):
     portal, session_id = session
     with pytest.raises(HTTPException) as error:

@@ -15,6 +15,7 @@ class SourceHit(BaseModel):
     page: int
     score: float
     excerpt: str
+    sha256: str | None = None
 
 
 class ChatResponse(BaseModel):
