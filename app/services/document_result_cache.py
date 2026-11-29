@@ -16,7 +16,9 @@ logger = get_logger(LOGGER_NAME)
 
 
 class DocumentResultCache:
+    """Cache for successful, schema-validated workflow results."""
     def __init__(self) -> None:
+        """Initializes DocumentResultCache and stores its dependencies, settings, and runtime state."""
         self._results = TTLCache(maxsize=100, ttl=3600)
         self._condition = Condition()
 
@@ -26,14 +28,17 @@ class DocumentResultCache:
         condition=lambda self: self._condition,
     )
     def _get_json(self, key: tuple, compute: Callable[[], str]) -> str:
+        """Returns a cached JSON value or computes it once for this key."""
         return compute()
 
     def resolve(
         self, operation: str, key: tuple, schema: type[ResponseModel], compute: Callable[[], ResponseModel]
     ) -> ResponseModel:
+        """Returns a cached result or computes, validates, and caches a new result."""
         cache_hit = True
 
         def compute_json() -> str:
+            """Computes a result and serializes it for the cache."""
             nonlocal cache_hit
             cache_hit = False
             with trace_operation("cache_miss"):

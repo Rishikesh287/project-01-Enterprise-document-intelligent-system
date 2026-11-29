@@ -29,7 +29,9 @@ LOCAL_EMBEDDING_PROFILE = f"huggingface-local-fastembed:{LOCAL_EMBEDDING_MODEL}"
 LEXICAL_TERMS = re.compile(r"[^\W_]+", re.UNICODE)
 
 class IndexService:
+    """Owns vector-index operations, source preview, and ranked retrieval."""
     def __init__(self, warehouse: SessionStorage, embedder: Embedder, settings: Settings):
+        """Initializes IndexService and stores its dependencies, settings, and runtime state."""
         self.warehouse = warehouse
         self.embedder = embedder
         self.local_embedder = LocalHuggingFaceEmbeddings()
@@ -38,6 +40,7 @@ class IndexService:
         self._client_lock = Lock()
 
     def _check_index(self, manifest: SessionManifest) -> str:
+        """Checks stored index backend and embedding profile against current settings."""
         provider = self.settings.embedding_provider
         profile = (
             f"huggingface-hosted:{self.settings.huggingface_embedding_model}"
@@ -54,11 +57,13 @@ class IndexService:
         return profile
 
     def _embedder_for(self, profile: str) -> Embedder:
+        """Selects the hosted or local embedder required by the index profile."""
         return self.local_embedder if profile == LOCAL_EMBEDDING_PROFILE else self.embedder
 
     def _save_parsed_document(
         self, manifest: SessionManifest, document: ParsedDocument, digest: str, chunks: list[dict]
     ) -> None:
+        """Saves parsed document."""
         session_folder = self.warehouse.path(manifest["session_id"]) / "parsed"
         name = f"{Path(document.filename).stem[:48]}_{digest[:16]}.json"
         self.warehouse.write_json(session_folder / name, {
@@ -74,6 +79,7 @@ class IndexService:
         })
 
     def _client(self):
+        """Creates and caches the persistent Chroma client."""
         with self._client_lock:
             if self._chroma is None:
                 import chromadb
@@ -83,9 +89,11 @@ class IndexService:
 
     @staticmethod
     def _collection_name(sid: str) -> str:
+        """Builds the Chroma collection name for one session."""
         return f"session-{sid}"
 
     def has_saved_index(self, sid: str, manifest: SessionManifest) -> bool:
+        """Checks that each registered document has its expected Chroma vectors."""
         from chromadb.errors import NotFoundError
 
         if not manifest["documents"]:
@@ -107,6 +115,7 @@ class IndexService:
                 return False
 
     def delete_session(self, sid: str, owner: str) -> None:
+        """Deletes session."""
         with self.warehouse.index_locks.hold(sid):
             from chromadb.errors import NotFoundError
 
@@ -119,6 +128,7 @@ class IndexService:
             self.warehouse.delete(sid, owner)
 
     def delete_document(self, sid: str, owner: str, document_hash: str) -> None:
+        """Removes one document's vectors and stored files, then updates its manifest."""
         with self.warehouse.index_locks.hold(sid):
             from chromadb.errors import NotFoundError
 
@@ -163,6 +173,7 @@ class IndexService:
             self.warehouse.save_manifest(manifest)
 
     def document_page(self, sid: str, owner: str, document_hash: str, page_number: int) -> dict:
+        """Returns extracted source-page text after ownership and integrity checks."""
         manifest = self.warehouse.owned(sid, owner)
         document = next(
             (item for item in manifest["documents"] if item["sha256"] == document_hash),
@@ -191,6 +202,7 @@ class IndexService:
         }
 
     def _delete_legacy_parsed(self, manifest: SessionManifest) -> None:
+        """Deletes legacy parsed."""
         timestamp = datetime.fromisoformat(manifest["created_at"]).astimezone()
         folder = self.settings.output_dir / timestamp.strftime("%Y-%m-%d_%H-%M-%S_%f")
         if not folder.is_dir() or folder.is_symlink():
@@ -208,6 +220,7 @@ class IndexService:
             folder.rmdir()
 
     def add(self, sid: str, owner: str, documents: list[ParsedDocument], *, dataset_key: str | None = None) -> dict:
+        """Embeds chunks, stores vectors and source files, and updates session metadata."""
         with self.warehouse.index_locks.hold(sid):
             manifest = self.warehouse.owned(sid, owner)
             folder = self.warehouse.path(sid)
@@ -283,6 +296,7 @@ class IndexService:
             return {"added_documents": len(new_documents), "added_chunks": len(new_chunks), "skipped_duplicates": len(documents) - len(new_documents)}
 
     def _write_vectors(self, sid: str, chunks: list[dict], vectors: list[list[float]], *, reset: bool) -> None:
+        """Writes vectors."""
         from chromadb.errors import NotFoundError
 
         client = self._client()
@@ -311,6 +325,7 @@ class IndexService:
             )
 
     def search(self, sid: str, owner: str, question: str, k: int = 4) -> list[dict]:
+        """Locks the session index and returns the best matching document passages."""
         with self.warehouse.index_locks.hold(sid):
             return self.search_locked(sid, owner, question, k=k)
 
@@ -323,6 +338,7 @@ class IndexService:
     def _search_chroma(
         self, sid: str, manifest: SessionManifest, question: str, k: int, embedder: Embedder
     ) -> list[dict]:
+        """Retrieves candidates, filters weak matches, and ranks by semantic and lexical overlap."""
         from chromadb.errors import NotFoundError
 
         hashes = [document["sha256"] for document in manifest["documents"]]
@@ -355,6 +371,7 @@ class IndexService:
         candidates = [hit for hit in hits if isfinite(hit["score"]) and hit["score"] >= self.settings.retrieval_min_similarity]
 
         def rank(hit: dict) -> float:
+            """Ranks a retrieved passage using semantic similarity and keyword overlap."""
             overlap = terms.intersection(LEXICAL_TERMS.findall(hit["text"].casefold()))
             return hit["score"] + 0.20 * len(overlap) / max(1, len(terms))
 

@@ -16,17 +16,21 @@ from app.services.session_storage import SessionStorage, utc_now
 
 
 class ResultReviewStore:
+    """Report and review persistence, retrieval, and filtering."""
     def __init__(self, root: Path):
+        """Initializes ResultReviewStore and stores its dependencies, settings, and runtime state."""
         self.root = root
         self.lock = Lock()
 
     def _owner_folder(self, owner: str) -> Path:
+        """Returns the storage folder for one report owner."""
         return self.root / sha256(owner.encode("utf-8")).hexdigest()
 
     def create(
         self, owner: str, workflow: DocumentWorkflow, source_files: list[list[str]],
         result: DocumentAnalysis | CompareResponse, revises_review_id: str | None = None,
     ) -> str:
+        """Stores a generated report and returns its review ID."""
         review = ResultReview(
             review_id=uuid4().hex, workflow=workflow, created_at=utc_now(), revises_review_id=revises_review_id,
         )
@@ -37,6 +41,7 @@ class ResultReviewStore:
         return review.review_id
 
     def _owned_record(self, review_id: str, owner: str) -> tuple[Path, dict]:
+        """Loads a report record only when it belongs to the owner."""
         if not SESSION_RE.fullmatch(review_id):
             raise HTTPException(404, "Review not found")
         path = self._owner_folder(owner) / f"{review_id}.json"
@@ -48,11 +53,13 @@ class ResultReviewStore:
         return path, record
 
     def get(self, review_id: str, owner: str) -> ResultReview:
+        """Returns a review record after checking that it belongs to the owner."""
         with self.lock:
             _, record = self._owned_record(review_id, owner)
         return ResultReview.model_validate(record)
 
     def get_report(self, review_id: str, owner: str) -> SavedReport:
+        """Returns the saved report details and source filenames."""
         with self.lock:
             _, record = self._owned_record(review_id, owner)
         if "result" not in record:
@@ -61,11 +68,13 @@ class ResultReviewStore:
 
     @staticmethod
     def _filenames(record: dict) -> list[str]:
+        """Returns the source filenames stored in a report record."""
         return [name for name, _ in record["source_files"]]
 
     def list_reports(
         self, owner: str, query: str, workflow: DocumentWorkflow | None, offset: int, limit: int,
     ) -> SavedReportPage:
+        """Filters and paginates the owner's saved reports."""
         search = query.strip().casefold()
         matches = []
         for path in self._owner_folder(owner).glob("*.json"):
@@ -86,6 +95,7 @@ class ResultReviewStore:
         return SavedReportPage(reports=matches[offset:end], next_offset=end if end < len(matches) else None)
 
     def revision_note(self, review_id: str, owner: str, workflow: DocumentWorkflow, source_files: list[list[str]]) -> str:
+        """Returns applicable reviewer feedback for a requested revision."""
         with self.lock:
             _, record = self._owned_record(review_id, owner)
         review = ResultReview.model_validate(record)
@@ -96,6 +106,7 @@ class ResultReviewStore:
         return review.note
 
     def decide(self, review_id: str, owner: str, decision: ReviewDecision) -> ResultReview:
+        """Persists an approval or change request and its review note."""
         with self.lock:
             path, record = self._owned_record(review_id, owner)
             review = ResultReview.model_validate(record)

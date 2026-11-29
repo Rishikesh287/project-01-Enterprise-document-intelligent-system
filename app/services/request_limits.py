@@ -12,22 +12,27 @@ from app.config.config import Settings
 
 
 class RequestLimits:
+    """Database-backed request-budget enforcement."""
     def __init__(self, path: Path, settings: Settings):
+        """Initializes RequestLimits and stores its dependencies, settings, and runtime state."""
         self.path = path
         self.settings = settings
 
     def workload(self, owner: str) -> None:
+        """Checks and consumes the authenticated-work request budget."""
         self._consume("workload", owner, (
             (60, self.settings.requests_per_minute, "Request rate limit reached. Try again shortly."),
             (86400, self.settings.requests_per_day, "Daily request quota reached."),
         ))
 
     def auth(self, client: str) -> None:
+        """Checks and consumes the authentication-attempt budget."""
         self._consume("auth", client, (
             (60, self.settings.auth_attempts_per_minute, "Too many sign-in or signup attempts. Try again shortly."),
         ))
 
     def _consume(self, category: str, subject: str, limits: tuple[tuple[int, int, str], ...]) -> None:
+        """Atomically consumes a request budget and rejects exhausted limits."""
         subject_key = sha256(subject.encode("utf-8")).hexdigest()
         now = int(time())
         with closing(sqlite3.connect(self.path, timeout=5)) as db, db:

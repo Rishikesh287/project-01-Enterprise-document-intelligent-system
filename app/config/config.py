@@ -13,6 +13,7 @@ load_dotenv()
 
 @dataclass(frozen=True)
 class Settings:
+    """Typed application configuration and validation."""
     app_env: str = "development"
     auth_mode: str = "sqlite"
     jwt_secret: str = ""
@@ -62,14 +63,17 @@ class Settings:
 
     @property
     def storage_root(self) -> Path:
+        """Returns the resolved root directory used for application storage."""
         return self.storage_dir if self.storage_dir is not None else self.output_dir / "storage"
 
     @property
     def chat_provider(self) -> str:
+        """Returns the chat provider selected by the configuration."""
         return self.chat_llm_provider or self.llm_provider
 
     @classmethod
     def from_env(cls) -> "Settings":
+        """Creates settings from environment variables and validates them."""
         storage_dir = os.getenv("STORAGE_DIR")
         google_api_key = os.getenv("GOOGLE_API_KEY", "").strip()
         groq_api_key = os.getenv("GROQ_API_KEY", "").strip()
@@ -137,6 +141,7 @@ class Settings:
         ).validate()
 
     def validate(self) -> "Settings":
+        """Checks provider choices, credentials, and configured size and rate limits."""
         if self.app_env not in ("development", "test", "production"):
             raise ValueError("APP_ENV must be development, test or production")
         if self.auth_mode not in ("sqlite", "local", "jwt"):

@@ -10,6 +10,7 @@ from openai import APIError as OpenAIError, APITimeoutError as OpenAITimeout
 
 @dataclass(frozen=True)
 class ProviderFailure:
+    """Normalized provider error category and safe message."""
     status_code: int
     detail: str
     upstream_status: int | None = None
@@ -17,6 +18,7 @@ class ProviderFailure:
 
 
 def provider_failure(error: Exception) -> ProviderFailure | None:
+    """Maps a provider SDK exception to a normalized safe failure category."""
     upstream = error
     while not isinstance(upstream, (GroqError, OpenAIError, GeminiError, httpx.TimeoutException)):
         upstream = upstream.__cause__
@@ -47,5 +49,6 @@ def provider_failure(error: Exception) -> ProviderFailure | None:
 
 
 def is_provider_input_too_large(error: Exception) -> bool:
+    """Checks whether the provider rejected the request because it was too large."""
     failure = provider_failure(error)
     return failure is not None and failure.status_code == 413

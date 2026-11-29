@@ -32,6 +32,7 @@ ABSTENTIONS = {
 
 @dataclass(frozen=True)
 class Turn:
+    """Evaluation question, expected category, and expected checks."""
     question: str
     expected: Literal["grounded", "unsupported", "general"]
     answer_pattern: str = ""
@@ -65,6 +66,7 @@ CASES = {
 
 
 def handbook_bytes() -> bytes:
+    """Creates a small synthetic PDF used by the offline evaluation."""
     with fitz.open() as pdf:
         for text in (
             "Travel Handbook - Flight Bookings\nDomestic flights must be booked in economy class.",
@@ -75,6 +77,7 @@ def handbook_bytes() -> bytes:
 
 
 def score_turn(turn: Turn, response: ChatResponse, searches: int) -> dict[str, bool]:
+    """Checks routing, retrieval, answer facts, citation correctness, and abstention for one turn."""
     answer = response.answer.strip()
     normalized = answer.casefold().replace("\u2019", "'").rstrip(".! ")
     checks = {
@@ -96,6 +99,7 @@ def score_turn(turn: Turn, response: ChatResponse, searches: int) -> dict[str, b
 
 
 def evaluate_chat(portal: PortalService, session_id: str) -> dict:
+    """Runs evaluation cases through chat and records per-turn outcomes."""
     results = []
     with patch.object(portal.index, "search_locked", wraps=portal.index.search_locked) as search:
         for name, turns in CASES.items():
@@ -125,6 +129,7 @@ def evaluate_chat(portal: PortalService, session_id: str) -> dict:
 
 
 def main() -> int:
+    """Runs the module's command-line or application entry workflow."""
     structlog.configure(logger_factory=structlog.PrintLoggerFactory(file=sys.stderr))
     try:
         configured = Settings.from_env()

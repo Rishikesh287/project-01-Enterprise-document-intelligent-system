@@ -40,6 +40,7 @@ SMALL_TALK = re.compile(
 
 
 class ChatRoute(BaseModel):
+    """Model decision about general versus document-related intent."""
     model_config = ConfigDict(extra="forbid", strict=True)
 
     intent: Literal["general", "document"]
@@ -47,12 +48,14 @@ class ChatRoute(BaseModel):
 
     @model_validator(mode="after")
     def answer_matches_intent(self):
+        """Answers matches intent."""
         if (self.intent == "general") != (self.answer is not None):
             raise ValueError("Only general chat must include an answer.")
         return self
 
 
 class GroundedReply(BaseModel):
+    """Parsed answer and evidence identifiers."""
     model_config = ConfigDict(extra="forbid", strict=True)
 
     answer: NonBlankText | None
@@ -60,12 +63,14 @@ class GroundedReply(BaseModel):
 
 
 def json_payload(text: str) -> str:
+    """Parses a JSON object from the model's response."""
     text = text.strip()
     fence = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.IGNORECASE | re.DOTALL)
     return fence.group(1) if fence else text
 
 
 def partial_json_object(text: str) -> dict:
+    """Recovers a complete JSON object from a partial model response."""
     try:
         value = parse_partial_json(text)
     except ValueError:
@@ -74,17 +79,21 @@ def partial_json_object(text: str) -> dict:
 
 
 class DocumentChatService:
+    """General chat, evidence-grounded answers, query rewriting, and streaming."""
     def __init__(self, settings: Settings, models: ModelProvider):
+        """Initializes DocumentChatService and stores its dependencies, settings, and runtime state."""
         self.settings = settings
         self.models = models
 
     @staticmethod
     def is_small_talk(question: str) -> bool:
+        """Recognizes short social messages that do not need document retrieval."""
         normalized = " ".join(question.casefold().replace("\u2019", "'").split()).strip(" .!?,")
         return SMALL_TALK.fullmatch(normalized) is not None
 
     @staticmethod
     def is_unsupported_answer(answer: str) -> bool:
+        """Checks whether the model returned the designated no-evidence answer."""
         normalized = answer.strip().casefold().replace("\u2019", "'").rstrip(".")
         return normalized in {
             "i don't know based on the documents",
@@ -92,6 +101,7 @@ class DocumentChatService:
         }
 
     def general_reply(self, question: str, history: list[dict], documents: list[str]) -> str | None:
+        """Generates a conversational answer without document search or citations."""
         if self.is_small_talk(question):
             return self.answer_directly(question)
 
@@ -116,6 +126,7 @@ class DocumentChatService:
     def general_reply_events(
         self, question: str, history: list[dict], documents: list[str],
     ) -> Iterator[dict]:
+        """Streams general-chat answer text and the final routing result."""
         if self.is_small_talk(question):
             chain = PromptManager.direct_chat() | self.models.model | StrOutputParser()
             answer = ""
@@ -163,10 +174,12 @@ class DocumentChatService:
         raise HTTPException(422, "I couldn't tell whether your question was about the documents. Please rephrase it.")
 
     def answer_directly(self, question: str) -> str:
+        """Answers directly."""
         chain = PromptManager.direct_chat() | self.models.model | StrOutputParser()
         return chain.invoke({"question": question})
 
     def answer(self, question: str, hits: list[dict], history: list[dict]) -> tuple[str, list[dict]]:
+        """Generates a structured document answer and resolves its citations."""
         if not hits:
             return NO_DOCUMENT_EVIDENCE, []
 
@@ -180,6 +193,7 @@ class DocumentChatService:
 
     @staticmethod
     def _document_context(hits: list[dict], history: list[dict]) -> tuple[list[Any], list[dict]]:
+        """Builds recent chat messages and a size-limited set of evidence passages."""
         from langchain_core.messages import AIMessage, HumanMessage
 
         messages: list[Any] = []
@@ -202,6 +216,7 @@ class DocumentChatService:
 
     @staticmethod
     def _document_inputs(question: str, messages: list[Any], context: list[dict]) -> dict:
+        """Formats the question, history, and evidence for the answer prompt."""
         return {
             "context": json.dumps([
                 {"id": source_id, "document": hit["document"], "page": hit["page"], "text": hit["text"]}
@@ -212,6 +227,7 @@ class DocumentChatService:
         }
 
     def answer_events(self, question: str, hits: list[dict], history: list[dict]) -> Iterator[dict]:
+        """Streams document-answer text, citations, and completion events."""
         if not hits:
             yield {"type": "complete", "answer": NO_DOCUMENT_EVIDENCE, "cited_hits": []}
             return
@@ -244,6 +260,7 @@ class DocumentChatService:
         yield {"type": "complete", "answer": answer, "cited_hits": cited_hits}
 
     def _validate_document_answer(self, raw: str, context: list[dict]) -> tuple[str, list[dict]]:
+        """Validates answer JSON and citation IDs against retrieved evidence."""
         try:
             result = GroundedReply.model_validate_json(json_payload(raw))
         except ValidationError:
@@ -272,6 +289,7 @@ class DocumentChatService:
         return result.answer, list(cited_pages.values())
 
     def rewrite_query(self, question: str, history: list[dict]) -> str:
+        """Rewrites a follow-up as a standalone retrieval query using chat history."""
         if not history:
             return question
 

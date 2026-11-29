@@ -11,6 +11,7 @@ GENERAL_CHAT_INSTRUCTIONS = (
 
 
 def document_prompt(messages: list[tuple[str, str]], custom_instructions: str):
+    """Adds optional user preferences while preserving document-evidence rules."""
     from langchain_core.prompts import ChatPromptTemplate
 
     if not custom_instructions:
@@ -29,8 +30,11 @@ def document_prompt(messages: list[tuple[str, str]], custom_instructions: str):
 
 
 class PromptManager:
+    """Constructs reusable prompts for chat, analysis, and comparison."""
+
     @staticmethod
     def direct_chat():
+        """Builds the prompt for a general conversational reply."""
         from langchain_core.prompts import ChatPromptTemplate
 
         return ChatPromptTemplate.from_messages([
@@ -40,6 +44,7 @@ class PromptManager:
 
     @staticmethod
     def route_chat(retry: bool = False):
+        """Selects a route for chat."""
         from langchain_core.prompts import ChatPromptTemplate
 
         format_reminder = (
@@ -67,6 +72,7 @@ class PromptManager:
 
     @staticmethod
     def document_chat():
+        """Creates the evidence-only JSON answer prompt with citation identifiers."""
         from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 
         return ChatPromptTemplate.from_messages([
@@ -87,6 +93,7 @@ class PromptManager:
 
     @staticmethod
     def rewrite_query():
+        """Rewrites query."""
         from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 
         return ChatPromptTemplate.from_messages([
@@ -101,6 +108,7 @@ class PromptManager:
 
     @staticmethod
     def document_compare(custom_instructions: str = ""):
+        """Builds the prompt for a concise comparison of two text passages."""
         return document_prompt([
             (
                 "system",
@@ -113,6 +121,7 @@ class PromptManager:
 
     @staticmethod
     def document_analysis(schema, custom_instructions: str = ""):
+        """Builds the structured prompt for document metadata and summary."""
         from langchain_core.output_parsers import JsonOutputParser
 
         parser = JsonOutputParser(pydantic_object=schema)
@@ -133,6 +142,7 @@ class PromptManager:
 
     @staticmethod
     def compare_document_sections(schema, custom_instructions: str = ""):
+        """Compares document sections."""
         from langchain_core.output_parsers import JsonOutputParser
 
         parser = JsonOutputParser(pydantic_object=schema)
@@ -150,6 +160,7 @@ class PromptManager:
 
     @staticmethod
     def summarize_analysis_section(custom_instructions: str = ""):
+        """Summarizes analysis section."""
         return document_prompt([
             (
                 "system",
@@ -163,6 +174,7 @@ class PromptManager:
 
     @staticmethod
     def analysis_parser(schema):
+        """Creates a parser for the analysis response schema."""
         from langchain_core.output_parsers import JsonOutputParser
 
         return JsonOutputParser(pydantic_object=schema)

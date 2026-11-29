@@ -11,6 +11,7 @@ ReportFormat = Literal["pdf", "docx"]
 
 
 def _report_sections(report: SavedReport) -> tuple[str, list[tuple[str, list[str]]]]:
+    """Converts a saved report into titled sections for export."""
     filename = " / ".join(report.filenames)
     if report.workflow == "analysis":
         result = DocumentAnalysis.model_validate(report.result)
@@ -58,6 +59,7 @@ def _report_sections(report: SavedReport) -> tuple[str, list[tuple[str, list[str
 
 
 def _append_review(sections: list[tuple[str, list[str]]], report: SavedReport) -> None:
+    """Adds review status, feedback, and revision details to the export."""
     if report.note:
         sections.append(("Review note", [report.note]))
     sections.append(("Report details", [
@@ -67,6 +69,7 @@ def _append_review(sections: list[tuple[str, list[str]]], report: SavedReport) -
 
 
 def export_report(report: SavedReport, file_format: ReportFormat) -> bytes:
+    """Builds the requested PDF or DOCX representation of a saved report."""
     title, sections = _report_sections(report)
     _append_review(sections, report)
     if file_format == "docx":
@@ -75,6 +78,7 @@ def export_report(report: SavedReport, file_format: ReportFormat) -> bytes:
 
 
 def _export_docx(title: str, sections: list[tuple[str, list[str]]]) -> bytes:
+    """Creates a Word document containing the report sections."""
     from docx import Document
 
     document = Document()
@@ -89,6 +93,7 @@ def _export_docx(title: str, sections: list[tuple[str, list[str]]]) -> bytes:
 
 
 def _export_pdf(title: str, sections: list[tuple[str, list[str]]]) -> bytes:
+    """Creates a PDF containing the report sections."""
     from reportlab.lib.pagesizes import letter
     from reportlab.lib.styles import getSampleStyleSheet
     from reportlab.lib.units import inch
@@ -112,6 +117,7 @@ def _export_pdf(title: str, sections: list[tuple[str, list[str]]]) -> bytes:
 
 
 def _draw_page_number(canvas, document) -> None:
+    """Draws the current page number in the PDF footer."""
     from reportlab.lib import colors
     from reportlab.lib.units import inch
 

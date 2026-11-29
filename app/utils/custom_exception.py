@@ -29,6 +29,7 @@ class DocumentIntelligenceError(Exception):
         error_message: object,
         error_details: BaseException | ModuleType | None = None,
     ) -> None:
+        """Initializes DocumentIntelligenceError and stores its dependencies, settings, and runtime state."""
         self.error_message = str(error_message)
         exc_type, exc_value, exc_tb = self._resolve_exception_info(error_details)
         self.original_exception = exc_value
@@ -76,6 +77,7 @@ class DocumentIntelligenceError(Exception):
     def _resolve_exception_info(
         error_details: BaseException | ModuleType | None,
     ) -> ExceptionInfo:
+        """Extracts the most useful source location and traceback details."""
         if isinstance(error_details, BaseException):
             return (
                 type(error_details),
@@ -93,6 +95,7 @@ class DocumentIntelligenceError(Exception):
         return sys.exc_info()
 
     def __str__(self) -> str:
+        """Returns a readable summary of the application error."""
         base = (
             f"Error in [{self.file_name}] at line [{self.lineno}] | "
             f"Message: {self.error_message}"
@@ -100,6 +103,7 @@ class DocumentIntelligenceError(Exception):
         return f"{base}\nTraceback:\n{self.traceback_str}" if self.traceback_str else base
 
     def __repr__(self) -> str:
+        """Returns a concise developer-facing representation of the error."""
         return (
             f"{type(self).__name__}(file={self.file_name!r}, "
             f"line={self.lineno}, message={self.error_message!r})"

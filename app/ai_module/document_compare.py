@@ -26,6 +26,7 @@ logger = get_logger(LOGGER_NAME)
 
 
 class PageComparison(TypedDict):
+    """Result for a matched or unmatched page pair."""
     index: int
     reference: Page | None
     actual: Page | None
@@ -33,6 +34,7 @@ class PageComparison(TypedDict):
 
 
 class ComparisonState(TypedDict):
+    """Documents, page alignment, comparisons, and section summaries."""
     reference: ParsedDocument
     actual: ParsedDocument
     custom_instructions: str
@@ -46,7 +48,9 @@ class ComparisonState(TypedDict):
 
 
 class DocumentCompareService:
+    """Page and section comparison workflows."""
     def __init__(self, settings: Settings, analysis: DocumentAnalysisService):
+        """Initializes DocumentCompareService and stores its dependencies, settings, and runtime state."""
         self.settings = settings
         self.analysis = analysis
         self.graph = self._build_graph()
@@ -54,6 +58,7 @@ class DocumentCompareService:
     def compare(
         self, reference: ParsedDocument, actual: ParsedDocument, custom_instructions: str = ""
     ) -> CompareResponse:
+        """Compares two parsed documents by page or by summarized sections."""
         state = self.graph.invoke(
             {"reference": reference, "actual": actual, "custom_instructions": custom_instructions},
             config={"max_concurrency": DOCUMENT_WORKFLOW_CONCURRENCY},
@@ -61,6 +66,7 @@ class DocumentCompareService:
         return state["response"]
 
     def _build_graph(self):
+        """Builds graph."""
         workflow = StateGraph(ComparisonState)
         workflow.add_node("align_pages", self._align_pages)
         workflow.add_node("compare_page", self._compare_page)
@@ -82,6 +88,7 @@ class DocumentCompareService:
 
     @staticmethod
     def _comparison_route(state: ComparisonState) -> Literal["align_pages", "prepare_documents"]:
+        """Uses page alignment for two PDFs and text comparison for other formats."""
         both_pdf = all(
             Path(document.filename).suffix.lower() == ".pdf"
             for document in (state["reference"], state["actual"])
@@ -90,6 +97,7 @@ class DocumentCompareService:
 
     @staticmethod
     def _align_pages(state: ComparisonState) -> dict:
+        """Aligns similar PDF pages while accounting for additions and removals."""
         reference = state["reference"].pages
         actual = state["actual"].pages
         matcher = SequenceMatcher(
@@ -112,6 +120,7 @@ class DocumentCompareService:
 
     @staticmethod
     def _dispatch_pages(state: ComparisonState) -> list[Send] | Literal["collect_pages"]:
+        """Creates one parallel comparison task for each aligned page pair."""
         return [
             Send("compare_page", {
                 "index": index, "reference": reference, "actual": actual,
@@ -121,6 +130,7 @@ class DocumentCompareService:
         ] or "collect_pages"
 
     def _compare_page(self, pair: PageComparison) -> dict:
+        """Compares one aligned page pair and identifies whether it changed."""
         reference = pair["reference"]
         actual = pair["actual"]
         reference_page = reference.number if reference else None
@@ -137,6 +147,7 @@ class DocumentCompareService:
         return {"changes": [(pair["index"], change)]}
 
     def _collect_pages(self, state: ComparisonState) -> dict:
+        """Orders page comparison results and builds the final response."""
         changes = [change for _, change in sorted(state["changes"])]
         logger.info(
             "pdf_pages_compared", message="Finished checking the PDF pages for changes.",
@@ -151,6 +162,7 @@ class DocumentCompareService:
 
     @staticmethod
     def _prepare_documents(state: ComparisonState) -> dict:
+        """Joins each document's extracted pages into text for comparison."""
         return {
             "reference_text": "\n\n".join(page.text for page in state["reference"].pages),
             "actual_text": "\n\n".join(page.text for page in state["actual"].pages),
@@ -160,6 +172,7 @@ class DocumentCompareService:
     def _document_route(
         state: ComparisonState,
     ) -> list[Literal["compare_document", "summarize_reference", "summarize_actual"]]:
+        """Chooses direct comparison or section summaries based on document length."""
         left = state["reference_text"]
         right = state["actual_text"]
         if left != right and max(len(left), len(right)) > 6_000:
@@ -171,6 +184,7 @@ class DocumentCompareService:
         return ["compare_document"]
 
     def _compare_document(self, state: ComparisonState) -> dict:
+        """Compares both complete documents in one model request."""
         logger.info("document_compare_direct", message="Comparing the two documents as a whole.")
         return {"response": CompareResponse(
             changes=[self._compare_text(state["reference_text"], state["actual_text"], 1, state["custom_instructions"])],
@@ -181,6 +195,7 @@ class DocumentCompareService:
         )}
 
     def _compare_text(self, left: str, right: str, page: int, custom_instructions: str) -> ChangeItem:
+        """Compares two text passages and returns a structured change result."""
         if left == right:
             return ChangeItem(page=page, changed=False, summary="NO CHANGE")
         model = self.analysis.analysis_model()
@@ -195,16 +210,19 @@ class DocumentCompareService:
         return ChangeItem(page=page, changed=True, summary=summary)
 
     def _summarize_reference(self, state: ComparisonState) -> dict:
+        """Summarizes the reference document into comparison-ready sections."""
         return {"reference_summary": self.analysis.comparison_sections(
             state["reference_text"], self.analysis.analysis_model(), "reference", state["custom_instructions"],
         )}
 
     def _summarize_actual(self, state: ComparisonState) -> dict:
+        """Summarizes the second document into comparison-ready sections."""
         return {"actual_summary": self.analysis.comparison_sections(
             state["actual_text"], self.analysis.analysis_model(), "second", state["custom_instructions"],
         )}
 
     def _compare_sections(self, state: ComparisonState) -> dict:
+        """Compares section summaries and creates differences and common ground."""
         left_sections, left_summary = state["reference_summary"]
         right_sections, right_summary = state["actual_summary"]
         model = self.analysis.analysis_model()

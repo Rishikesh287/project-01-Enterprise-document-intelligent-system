@@ -30,12 +30,14 @@ logger = get_logger(LOGGER_NAME)
 
 
 class AnalysisSection(TypedDict):
+    """One text section to analyze or summarize."""
     index: int
     text: str
     chain: Runnable
 
 
 class SegmentedAnalysis(TypedDict):
+    """Intermediate and final state for multi-section analysis."""
     sections: list[str]
     section_chain: Runnable
     final_chain: Runnable
@@ -45,12 +47,15 @@ class SegmentedAnalysis(TypedDict):
 
 
 class DocumentAnalysisService:
+    """Coordinates metadata extraction and short or long-document summaries."""
     def __init__(self, settings: Settings, models: ModelProvider):
+        """Initializes DocumentAnalysisService and stores its dependencies, settings, and runtime state."""
         self.settings = settings
         self.models = models
         self.segmented_analysis = self._build_segmented_analysis()
 
     def analyze(self, document: ParsedDocument, custom_instructions: str = "") -> DocumentAnalysis:
+        """Analyzes a document and returns its title, summary, keywords, language, page count, and mode."""
         text = "\n\n".join(page.text for page in document.pages if page.text)
         model = self.analysis_model()
 
@@ -79,6 +84,7 @@ class DocumentAnalysisService:
             raise OutputParserException("The analysis output did not match its schema.") from None
 
     def _analyze_text(self, text, final_chain, model, inputs, custom_instructions):
+        """Chooses direct analysis or hierarchical summarization according to input size."""
         batch_size = ANALYSIS_BATCH_CHARS
         if len(text) <= batch_size:
             try:
@@ -102,13 +108,16 @@ class DocumentAnalysisService:
         return state["result"]
 
     def _build_segmented_analysis(self):
+        """Builds a graph to summarize sections and combine the results."""
         def dispatch_sections(state: SegmentedAnalysis) -> list[Send] | Literal["combine"]:
+            """Dispatches sections."""
             return [
                 Send("summarize_section", {"index": index, "text": text, "chain": state["section_chain"]})
                 for index, text in enumerate(state["sections"])
             ] or "combine"
 
         def summarize_section(section: AnalysisSection) -> dict:
+            """Summarizes section."""
             summary = self._summarize(section["text"], section["chain"])
             logger.info(
                 "document_analysis_section_completed", message="A document section was summarized.",
@@ -125,6 +134,7 @@ class DocumentAnalysisService:
         return workflow.compile()
 
     def _finish_segmented_analysis(self, state: SegmentedAnalysis) -> dict:
+        """Combines section summaries into the final analysis response."""
         summaries = [summary for _, summary in sorted(state["summaries"])]
         logger.info(
             "document_analysis_combining", message="Combining the section summaries into the final analysis.",
@@ -142,10 +152,12 @@ class DocumentAnalysisService:
         return {"result": result}
 
     def analysis_model(self):
+        """Returns the configured model, with a token limit for Groq."""
         model = self.models.model
         return model.bind(max_tokens=1024) if self.settings.llm_provider == "groq" else model
 
     def comparison_sections(self, text: str, model, side: str, custom_instructions: str = "") -> tuple[list[str], str]:
+        """Creates section summaries for one side of a comparison."""
         chain = PromptManager.summarize_analysis_section(custom_instructions) | model | StrOutputParser()
         sections = list(self._sections(text, 12_000))
         summaries = []
@@ -159,6 +171,7 @@ class DocumentAnalysisService:
         return summaries, self._combine_summaries(summaries, chain, max_chars=4_000)
 
     def _combine_summaries(self, summaries: list[str], chain, max_chars: int = FINAL_SUMMARY_CHARS) -> str:
+        """Combines summaries."""
         combined = "\n\n".join(summaries)
         while len(combined) > max_chars:
             groups = [summaries[i:i + 4] for i in range(0, len(summaries), 4)]
@@ -170,6 +183,7 @@ class DocumentAnalysisService:
         return combined
 
     def _summarize(self, text: str, chain) -> str:
+        """Summarizes a text section and splits it again if the provider limit is exceeded."""
         try:
             summary = self.invoke_model(chain, {"text": text}).strip()
         except Exception as exc:
@@ -192,6 +206,7 @@ class DocumentAnalysisService:
 
     @staticmethod
     def _sections(text: str, limit: int):
+        """Yields text sections that stay within the requested character limit."""
         start = 0
         while start < len(text):
             end = min(start + limit, len(text))
@@ -206,4 +221,5 @@ class DocumentAnalysisService:
 
     @staticmethod
     def invoke_model(chain, payload):
+        """Invokes model."""
         return chain.invoke(payload)

@@ -21,6 +21,7 @@ logger = get_logger(LOGGER_NAME)
 
 @dataclass
 class Job:
+    """Lifecycle state, result, or error of one background operation."""
     owner: str
     size_bytes: int
     status: Literal["queued", "running", "succeeded", "failed"] = "queued"
@@ -29,18 +30,21 @@ class Job:
 
 
 class BackgroundJobs:
+    """Bounded background execution and owner-scoped status."""
     max_outstanding = 8
     max_queued_bytes = 96 * 1024 * 1024
     retention_seconds = 1800
     max_retained = 128
 
     def __init__(self, max_per_user: int):
+        """Initializes BackgroundJobs and stores its dependencies, settings, and runtime state."""
         self.max_per_user = max_per_user
         self._jobs: dict[str, Job] = {}
         self._lock = Lock()
         self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="edis-job")
 
     def _prune(self) -> None:
+        """Removes old completed jobs when the job store reaches its limit."""
         now = monotonic()
         finished = []
         for job_id, job in list(self._jobs.items()):
@@ -53,6 +57,7 @@ class BackgroundJobs:
             del self._jobs[job_id]
 
     def submit(self, owner: str, size_bytes: int, work: Callable[[], dict]) -> str:
+        """Checks queue limits and schedules work for the owner."""
         with self._lock:
             self._prune()
             active = [job for job in self._jobs.values() if job.finished_at is None]
@@ -70,6 +75,7 @@ class BackgroundJobs:
         return job_id
 
     def _run(self, job_id: str, work: Callable[[], dict]) -> None:
+        """Runs a submitted job and records its result or failure."""
         with self._lock:
             self._jobs[job_id].status = "running"
         try:
@@ -98,6 +104,7 @@ class BackgroundJobs:
                 job.finished_at = monotonic()
 
     def get(self, job_id: str, owner: str) -> dict:
+        """Returns a job's status and result when it belongs to the owner."""
         with self._lock:
             self._prune()
             job = self._jobs.get(job_id)
@@ -106,4 +113,5 @@ class BackgroundJobs:
             return {"job_id": job_id, "status": job.status, **(job.outcome or {})}
 
     def shutdown(self) -> None:
+        """Stops the background worker pool cleanly."""
         self._pool.shutdown(wait=True)

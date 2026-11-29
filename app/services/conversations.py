@@ -15,10 +15,12 @@ from app.services.session_storage import SessionStorage, StoredMessage
 
 
 class ConversationService:
+    """Routes chat and persists general and document histories."""
     def __init__(
         self, settings: Settings, warehouse: SessionStorage, document_chat: DocumentChatService,
         graph, index: IndexService,
     ):
+        """Initializes ConversationService and stores its dependencies, settings, and runtime state."""
         self.settings = settings
         self.warehouse = warehouse
         self.document_chat = document_chat
@@ -26,6 +28,7 @@ class ConversationService:
         self.index = index
 
     def read_document_history(self, sid: str) -> list[StoredMessage]:
+        """Reads and validates saved chat turns for a knowledge base."""
         history = self.warehouse.read_history(self.warehouse.path(sid) / "history.json")
         for index, turn in enumerate(history):
             if turn.get("role") == "assistant" and self.document_chat.is_unsupported_answer(turn.get("content", "")):
@@ -42,11 +45,13 @@ class ConversationService:
         return history
 
     def general_chat_history(self, user: str, conversation_id: str) -> list[StoredMessage]:
+        """Loads the user's saved general conversation."""
         with self.warehouse.general_chat_lock:
             history = self.warehouse.read_history(self.warehouse.general_history_path(user))
         return self._conversation(history, conversation_id)
 
     def list_conversations(self, user: str, sid: str | None = None) -> list[dict]:
+        """Lists conversations."""
         if sid is None:
             with self.warehouse.general_chat_lock:
                 history = self.warehouse.read_history(self.warehouse.general_history_path(user))
@@ -81,6 +86,7 @@ class ConversationService:
     def get_conversation(
         self, user: str, conversation_id: str, sid: str | None = None,
     ) -> list[StoredMessage]:
+        """Returns conversation."""
         if sid is None:
             history = self.general_chat_history(user, conversation_id)
         else:
@@ -91,6 +97,7 @@ class ConversationService:
         return history
 
     def direct_chat(self, data: AskRequest, user: str | None = None) -> ChatResponse:
+        """Handles a general chat request and stores its conversation."""
         if user is None or data.conversation_id is None:
             return self._answer_general_chat(data.question, [])
 
@@ -103,6 +110,7 @@ class ConversationService:
         return result
 
     def direct_chat_stream(self, data: AskRequest, user: str) -> Iterator[dict]:
+        """Streams a general chat response and saves the completed turn."""
         if data.conversation_id is None:
             yield from self._general_chat_stream(data, user, [])
             return
@@ -115,6 +123,7 @@ class ConversationService:
     def _general_chat_stream(
         self, data: AskRequest, user: str, history: list[StoredMessage], path: Path | None = None,
     ) -> Iterator[dict]:
+        """Streams general-chat events and persists the completed response."""
         response = None
         for event in self.document_chat.general_reply_events(data.question, history, []):
             if event["type"] == "route":
@@ -130,21 +139,25 @@ class ConversationService:
         yield {"type": "done", "response": response.model_dump(mode="json")}
 
     def _answer_general_chat(self, question: str, history: list[StoredMessage]) -> ChatResponse:
+        """Answers general chat."""
         answer = self.document_chat.general_reply(question, history=history, documents=[])
         if answer is None:
             raise HTTPException(409, "Use Load Dataset or Upload Documents before asking about files.")
         return self._general_chat_response(answer)
 
     def _general_chat_response(self, answer: str, sid: str | None = None) -> ChatResponse:
+        """Builds the API response for a general chat answer."""
         return ChatResponse(
             answer=answer, sources=[], session_id=sid, mode=self.settings.chat_provider, answer_kind="general",
         )
 
     @staticmethod
     def _conversation(history: list[StoredMessage], conversation_id: str | None) -> list[StoredMessage]:
+        """Builds a conversation record from its history and identifier."""
         return [turn for turn in history if turn.get("conversation_id") == conversation_id]
 
     def _save_chat_turns(self, path: Path, history: list[StoredMessage], data: AskRequest, result: ChatResponse) -> None:
+        """Adds and persists the user and assistant turns."""
         turns: list[StoredMessage] = [
             {"role": "user", "content": data.question, "answer_kind": result.answer_kind},
             {
@@ -158,6 +171,7 @@ class ConversationService:
         self.warehouse.write_json(path, (history + turns)[-40:])
 
     def chat(self, sid: str, user: str, data: AskRequest) -> ChatResponse:
+        """Routes a document-chat request through retrieval and answer generation."""
         with self.warehouse.conversation_locks.hold(("document", sid, data.conversation_id)):
             with self.warehouse.lock:
                 manifest = self.warehouse.owned(sid, user)
@@ -196,6 +210,7 @@ class ConversationService:
         return result
 
     def chat_stream(self, sid: str, user: str, data: AskRequest) -> Iterator[dict]:
+        """Streams a document-chat response and saves the completed conversation."""
         with self.warehouse.conversation_locks.hold(("document", sid, data.conversation_id)):
             with self.warehouse.lock:
                 manifest = self.warehouse.owned(sid, user)

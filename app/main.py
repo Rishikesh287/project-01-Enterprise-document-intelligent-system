@@ -48,12 +48,14 @@ DOCS_ATTRIBUTES = {
 
 
 def log_failure(event: str, message: str, error: Exception, status_code: int, **details) -> None:
+    """Writes a structured log entry for a handled request failure."""
     diagnostics = DocumentIntelligenceError(message, error)
     write = logger.error if status_code >= 500 else logger.warning
     write(event, message=message, status_code=status_code, **diagnostics.log_fields(), **details)
 
 
 def log_unexpected_failure(error: Exception) -> None:
+    """Logs an unexpected error without exposing sensitive details."""
     if isinstance(error, OSError):
         reason = os.strerror(error.errno) if error.errno is not None else "Check disk space and file permissions."
         log_failure(
@@ -70,6 +72,7 @@ def log_unexpected_failure(error: Exception) -> None:
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
+    """Creates app."""
     try:
         conf = (settings or Settings.from_env()).validate()
         portal = PortalService(conf)
@@ -86,6 +89,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
+        """Initializes application services on startup and closes them on shutdown."""
         with DocumentIntelligenceLogger() as logger_factory:
             run_logger = logger_factory.get_logger()
             if accounts is not None:
@@ -132,10 +136,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/", include_in_schema=False)
     def index() -> FileResponse:
+        """Serves the public landing page."""
         return FileResponse(UI / "index.html", headers={"Cache-Control": "no-store"})
 
     @app.get("/docs", include_in_schema=False)
     def project_docs() -> HTMLResponse:
+        """Serves the project README as the documentation page."""
         renderer = markdown.Markdown(extensions=["fenced_code", "sane_lists", "tables", "toc"])
         rendered_content = renderer.convert(PROJECT_README.read_text(encoding="utf-8"))
         sanitized_content = bleach.clean(
@@ -159,6 +165,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api-reference", include_in_schema=False)
     def api_reference() -> HTMLResponse:
+        """Serves the interactive FastAPI API reference."""
         if app.openapi_url is None:
             raise RuntimeError("The OpenAPI schema is disabled.")
         return get_swagger_ui_html(
@@ -168,6 +175,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/workspace", include_in_schema=False, response_model=None)
     def workspace(request: Request) -> FileResponse | RedirectResponse:
+        """Serves the authenticated document workspace."""
         if accounts is not None and accounts.session_owner(request.cookies.get(LOGIN_COOKIE)) is None:
             return RedirectResponse("/login", headers={"Cache-Control": "no-store"})
         return FileResponse(UI / "workspace.html", headers={"Cache-Control": "no-store"})
@@ -175,18 +183,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/login", include_in_schema=False, response_model=None)
     @app.get("/signup", include_in_schema=False, response_model=None)
     def account_page(request: Request) -> FileResponse | RedirectResponse:
+        """Serves the login or signup page."""
         if accounts is None or accounts.session_owner(request.cookies.get(LOGIN_COOKIE)):
             return RedirectResponse("/workspace", headers={"Cache-Control": "no-store"})
         return FileResponse(UI / "account.html", headers={"Cache-Control": "no-store"})
 
     @app.exception_handler(StarletteHTTPException)
     async def log_http_exception(request: Request, exc: StarletteHTTPException):
+        """Logs an HTTP error and returns a safe error response."""
         detail = exc.detail if isinstance(exc.detail, str) else "The request could not be completed."
         log_failure("handled_http_error", detail, exc, exc.status_code)
         return await http_exception_handler(request, exc)
 
     @app.exception_handler(RequestValidationError)
     async def log_validation_error(request: Request, exc: RequestValidationError):
+        """Logs request validation failures and returns a safe response."""
         fields = [
             {"field": ".".join(map(str, error["loc"])), "issue": error["type"]}
             for error in exc.errors()
@@ -200,6 +211,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(OutputParserException)
     async def handle_invalid_model_output(request: Request, exc: OutputParserException):
+        """Handles invalid model output without returning internal details."""
         log_failure(
             "invalid_model_output", "The model response did not match the expected output format.",
             exc, 502,
@@ -208,6 +220,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def request_id(request: Request, call_next):
+        """Adds a request ID to the request context and response headers."""
         cid = uuid.uuid4().hex[:12]
         started_at = perf_counter()
         context = bind_contextvars(request_id=cid)

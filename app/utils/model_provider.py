@@ -9,12 +9,14 @@ class ModelProvider:
     """Build and cache the selected provider model only when it is needed."""
 
     def __init__(self, settings: Settings, provider: str | None = None):
+        """Initializes ModelProvider and stores its dependencies, settings, and runtime state."""
         self.settings = settings
         self.provider = provider or settings.llm_provider
         self._model = None
 
     @property
     def model(self):
+        """Creates or returns the cached model for the selected provider."""
         if self._model is None:
             generation = {
                 "temperature": self.settings.model_temperature,

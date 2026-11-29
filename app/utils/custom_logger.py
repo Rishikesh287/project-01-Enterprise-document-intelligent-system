@@ -30,6 +30,7 @@ class DocumentIntelligenceLogger:
         level: int = logging.INFO,
         console: bool = True,
     ) -> None:
+        """Initializes DocumentIntelligenceLogger and stores its dependencies, settings, and runtime state."""
         self.logs_dir = Path(log_dir).expanduser().resolve()
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().strftime("%d%m_%H%M%S")
@@ -40,6 +41,7 @@ class DocumentIntelligenceLogger:
 
     @classmethod
     def _configure_structlog(cls) -> None:
+        """Configures structured JSON logging processors."""
         with cls._configuration_lock:
             if cls._structlog_configured:
                 return
@@ -135,7 +137,9 @@ class DocumentIntelligenceLogger:
             handler.close()
 
     def __enter__(self) -> "DocumentIntelligenceLogger":
+        """Returns the logger when used as a context manager."""
         return self
 
     def __exit__(self, *_: object) -> None:
+        """Closes the logger when leaving its context."""
         self.close()

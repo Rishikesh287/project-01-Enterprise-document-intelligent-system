@@ -12,6 +12,7 @@ TRACE_METADATA = {"request_id", "ls_provider", "ls_model_name", "ls_model_type"}
 
 
 def safe_trace_data(data: dict[str, Any]) -> dict[str, Any]:
+    """Sanitizes trace payloads before they are sent to LangSmith."""
     if "error" in data:
         return {"error": "The operation failed. See the correlated application logs."}
     return {key: value for key, value in data.items() if key in TRACE_METADATA}
@@ -19,11 +20,13 @@ def safe_trace_data(data: dict[str, Any]) -> dict[str, Any]:
 
 @lru_cache(maxsize=1)
 def trace_client() -> Client:
+    """Creates a LangSmith client when tracing is enabled."""
     return Client(hide_inputs=True, hide_outputs=True, anonymizer=safe_trace_data)
 
 
 @contextmanager
 def trace_operation(operation: str):
+    """Adds safe tracing metadata for one named operation."""
     project = get_env_var("PROJECT")
     if not tracing_is_enabled() or not get_env_var("API_KEY") or not project:
         with tracing_context(enabled=False):

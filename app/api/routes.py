@@ -31,6 +31,7 @@ logger = get_logger(LOGGER_NAME)
 
 @contextmanager
 def track_operation(operation: str, label: str, **details):
+    """Logs and traces the start, success, or failure of an API operation."""
     started = perf_counter()
     logger.info("operation_started", message=f"{label} started.", operation=operation, **details)
     try:
@@ -56,6 +57,7 @@ def track_operation(operation: str, label: str, **details):
 
 
 def get_portal(request: Request) -> PortalService:
+    """Returns the portal service stored on the application."""
     return request.app.state.portal
 
 
@@ -67,6 +69,7 @@ RevisionOf = Annotated[str | None, Form(pattern=r"^[a-f0-9]{32}$")]
 
 
 def metered_user(user: User, portal: Portal) -> str:
+    """Checks request limits for the authenticated user."""
     portal.request_limits.workload(user)
     return user
 
@@ -75,7 +78,9 @@ MeteredUser = Annotated[str, Depends(metered_user)]
 
 
 def submit_job(portal: PortalService, owner: str, size_bytes: int, operation: str, label: str, work: Callable[[], dict]):
+    """Queues work for background execution and returns its job location."""
     def run() -> dict:
+        """Runs the queued work inside operation tracking."""
         with track_operation(operation, label):
             return work()
 
@@ -87,15 +92,19 @@ def submit_job(portal: PortalService, owner: str, size_bytes: int, operation: st
 
 
 def document_job_result(run: Callable[[], tuple[DocumentAnalysis | CompareResponse, str]]) -> dict:
+    """Returns the result of a completed document background job."""
     result, review_id = run()
     return {"result": result.model_dump(mode="json"), "review_id": review_id}
 
 
 def _chat_event_stream(events: Iterator[dict], operation: str, label: str) -> StreamingResponse:
+    """Encodes chat events as server-sent events and tracks failures."""
     def encode(event: dict) -> str:
+        """Encodes one event as a server-sent event frame."""
         return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
     def generate():
+        """Yields event frames and converts stream failures into error events."""
         try:
             with track_operation(operation, label):
                 for event in events:
@@ -118,17 +127,20 @@ def _chat_event_stream(events: Iterator[dict], operation: str, label: str) -> St
 
 @router.get("/health")
 def health() -> dict:
+    """Returns the service health status."""
     return {"status": "ok", "service": "document-portal-v2"}
 
 
 @router.get("/dataset/session")
 def saved_dataset_session(user: User, portal: Portal, response: Response) -> dict:
+    """Returns the user's existing server-dataset knowledge base, if present."""
     response.headers["Cache-Control"] = "no-store"
     return {"session": portal.saved_dataset_session(user)}
 
 
 @router.get("/sessions")
 def list_sessions(user: User, portal: Portal, response: Response) -> dict:
+    """Lists sessions."""
     response.headers["Cache-Control"] = "no-store"
     return {"sessions": portal.list_knowledge_bases(user)}
 
@@ -137,11 +149,13 @@ def list_sessions(user: User, portal: Portal, response: Response) -> dict:
 def create_session(
     user: User, portal: Portal, name: Annotated[str, Query(max_length=80)] = "My Knowledge Base",
 ) -> dict:
+    """Creates session."""
     return portal.create_session(user, name)
 
 
 @router.get("/sessions/{session_id}")
 def session_detail(session_id: str, user: User, portal: Portal, response: Response) -> dict:
+    """Returns details for an owned knowledge base."""
     response.headers["Cache-Control"] = "no-store"
     return portal.session_detail(require_session_id(session_id), user)
 
@@ -154,6 +168,7 @@ def session_detail(session_id: str, user: User, portal: Portal, response: Respon
     response_model=None,
 )
 def delete_session(session_id: str, user: User, portal: Portal):
+    """Deletes session."""
     portal.index.delete_session(
         require_session_id(session_id), user
     )
@@ -167,6 +182,7 @@ def delete_session(session_id: str, user: User, portal: Portal):
     response_model=None,
 )
 def delete_document(session_id: str, document_hash: str, user: User, portal: Portal):
+    """Deletes document."""
     session_id = require_session_id(session_id)
     if not document_hash.isascii() or len(document_hash) != 64 or any(
         character not in "0123456789abcdef" for character in document_hash
@@ -185,6 +201,7 @@ def document_source_page(
     portal: Portal,
     response: Response,
 ) -> dict:
+    """Returns extracted text for a requested source page."""
     session_id = require_session_id(session_id)
     if not document_hash.isascii() or len(document_hash) != 64 or any(
         character not in "0123456789abcdef" for character in document_hash
@@ -203,6 +220,7 @@ async def upload_documents(
     settings: Conf,
     files: list[UploadFile] = File(...),
 ) -> dict | Response:
+    """Accepts uploaded documents and starts indexing them."""
     require_session_id(session_id)
     portal.warehouse.owned(session_id, user)  # Authorization before processing uploaded bytes.
     if not files or len(files) > settings.max_files_per_request:
@@ -229,12 +247,14 @@ def load_dataset(session_id: str, user: MeteredUser, portal: Portal) -> Response
 
 @router.get("/jobs/{job_id}")
 def job_status(job_id: str, user: User, portal: Portal, response: Response) -> dict:
+    """Returns the status or result of an owned background job."""
     response.headers["Cache-Control"] = "no-store"
     return portal.jobs.get(require_session_id(job_id), user)
 
 
 @router.post("/sessions/{session_id}/chat", response_model=ChatResponse)
 def chat(session_id: str, data: AskRequest, user: MeteredUser, portal: Portal) -> ChatResponse:
+    """Answers a question using the selected knowledge base."""
     with track_operation("document_chat", "Document chat"):
         return portal.chat(require_session_id(session_id), user, data)
 
@@ -243,6 +263,7 @@ def chat(session_id: str, data: AskRequest, user: MeteredUser, portal: Portal) -
 def stream_document_chat(
     session_id: str, data: AskRequest, user: MeteredUser, portal: Portal,
 ) -> StreamingResponse:
+    """Streams a knowledge-base chat answer as server-sent events."""
     return _chat_event_stream(
         portal.chat_stream(require_session_id(session_id), user, data),
         "document_chat", "Document chat",
@@ -251,12 +272,14 @@ def stream_document_chat(
 
 @router.post("/chat", response_model=ChatResponse)
 def direct_chat(data: AskRequest, user: MeteredUser, portal: Portal) -> ChatResponse:
+    """Answers a general chat question without document retrieval."""
     with track_operation("document_chat", "General chat"):
         return portal.direct_chat(data, user)
 
 
 @router.post("/chat/stream")
 def stream_direct_chat(data: AskRequest, user: MeteredUser, portal: Portal) -> StreamingResponse:
+    """Streams a general chat answer as server-sent events."""
     return _chat_event_stream(
         portal.direct_chat_stream(data, user),
         "document_chat", "General chat",
@@ -265,6 +288,7 @@ def stream_direct_chat(data: AskRequest, user: MeteredUser, portal: Portal) -> S
 
 @router.get("/chat/history/{conversation_id}")
 def general_chat_history(conversation_id: str, user: User, portal: Portal, response: Response) -> dict:
+    """Returns saved history for a general conversation."""
     response.headers["Cache-Control"] = "no-store"
     return {"history": portal.general_chat_history(user, require_session_id(conversation_id))}
 
@@ -276,6 +300,7 @@ def list_conversations(
     response: Response,
     session_id: Annotated[str | None, Query(pattern=r"^[a-f0-9]{32}$")] = None,
 ) -> dict:
+    """Lists conversations."""
     response.headers["Cache-Control"] = "no-store"
     return {"conversations": portal.list_conversations(user, session_id)}
 
@@ -288,6 +313,7 @@ def conversation_detail(
     response: Response,
     session_id: Annotated[str | None, Query(pattern=r"^[a-f0-9]{32}$")] = None,
 ) -> dict:
+    """Returns a saved conversation, optionally scoped to a knowledge base."""
     response.headers["Cache-Control"] = "no-store"
     return {
         "history": portal.get_conversation(
@@ -302,9 +328,11 @@ async def analyze(
     custom_instructions: CustomInstructions = "", revision_of: RevisionOf = None,
     background: Annotated[bool, Form()] = False,
 ) -> DocumentAnalysis | Response:
+    """Accepts a document and returns or queues its analysis report."""
     with track_operation("document_analysis", "Document analysis"):
         upload = await read_upload_bytes(file, portal.analysis_settings)
         def run():
+            """Runs analysis and saves the result for review."""
             return portal.analyze_upload(user, upload, custom_instructions, revision_of)
 
         if background or len(upload[1]) >= portal.settings.background_job_bytes:
@@ -321,10 +349,12 @@ async def compare(
     custom_instructions: CustomInstructions = "", revision_of: RevisionOf = None,
     background: Annotated[bool, Form()] = False,
 ) -> CompareResponse | Response:
+    """Accepts two documents and returns or queues their comparison report."""
     with track_operation("document_compare", "Document comparison"):
         reference_upload = await read_upload_bytes(reference, portal.settings)
         actual_upload = await read_upload_bytes(actual, portal.settings)
         def run():
+            """Runs comparison and saves the result for review."""
             return portal.compare_upload(user, reference_upload, actual_upload, custom_instructions, revision_of)
 
         size = len(reference_upload[1]) + len(actual_upload[1])
@@ -338,6 +368,7 @@ async def compare(
 
 @router.get("/instructions", response_model=InstructionDefaults)
 def instruction_defaults(user: User, portal: Portal, response: Response) -> InstructionDefaults:
+    """Returns the user's saved analysis and comparison instructions."""
     response.headers["Cache-Control"] = "no-store"
     return portal.instructions.get(user)
 
@@ -346,12 +377,14 @@ def instruction_defaults(user: User, portal: Portal, response: Response) -> Inst
 def save_instruction_default(
     workflow: DocumentWorkflow, preference: InstructionPreference, user: User, portal: Portal
 ) -> Response:
+    """Saves instruction default."""
     portal.instructions.save(user, workflow, preference.instructions)
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/reviews/{review_id}", response_model=ResultReview)
 def result_review(review_id: str, user: User, portal: Portal, response: Response) -> ResultReview:
+    """Returns a saved report's review information."""
     response.headers["Cache-Control"] = "no-store"
     return portal.result_reviews.get(review_id, user)
 
@@ -364,12 +397,14 @@ def list_reports(
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
 ) -> SavedReportPage:
+    """Lists reports."""
     response.headers["Cache-Control"] = "no-store"
     return portal.result_reviews.list_reports(user, q, workflow, offset, limit)
 
 
 @router.get("/reports/{review_id}", response_model=SavedReport)
 def saved_report(review_id: str, user: User, portal: Portal, response: Response) -> SavedReport:
+    """Returns the saved report and its generated result."""
     response.headers["Cache-Control"] = "no-store"
     return portal.result_reviews.get_report(review_id, user)
 
@@ -381,6 +416,7 @@ def download_report(
     portal: Portal,
     format: Literal["pdf", "docx"] = Query("pdf"),
 ) -> Response:
+    """Exports an owned report in the requested file format."""
     report = portal.result_reviews.get_report(review_id, user)
     content = export_report(report, format)
     filename = f"{report.workflow}_report_{report.review_id[:8]}.{format}"
@@ -404,6 +440,7 @@ def download_report(
 def submit_result_review(
     review_id: str, decision: ReviewDecision, user: User, portal: Portal, response: Response
 ) -> ResultReview:
+    """Saves an approval or change request for a generated report."""
     review = portal.result_reviews.decide(review_id, user, decision)
     response.headers["Cache-Control"] = "no-store"
     logger.info(

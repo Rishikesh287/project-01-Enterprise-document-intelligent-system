@@ -30,6 +30,7 @@ from app.services.session_storage import SessionManifest, SessionStorage, Stored
 def _document_result_key(
     settings: Settings, user: str, version: int, *documents: tuple[str, str], custom_instructions: str = ""
 ) -> tuple:
+    """Builds a cache key from the workflow, owner, settings, and version."""
     models = {
         "google": (settings.google_chat_model,),
         "groq": (settings.groq_chat_model, *settings.groq_fallback_models),
@@ -44,7 +45,9 @@ def _document_result_key(
 
 
 class PortalService:
+    """High-level orchestration of application services and workflows."""
     def __init__(self, settings: Settings):
+        """Initializes PortalService and stores its dependencies, settings, and runtime state."""
         self.settings = settings
         self.analysis_settings = replace(
             settings,
@@ -74,21 +77,26 @@ class PortalService:
         self.instructions = InstructionDefaultsStore(settings.storage_root / "instruction_defaults")
 
     def create_session(self, user: str, name: str = "My Knowledge Base") -> dict:
+        """Creates session."""
         return self.warehouse.create(user, name)
 
     def list_knowledge_bases(self, user: str) -> list[dict]:
+        """Lists knowledge bases."""
         return self.warehouse.list_owned(user)
 
     def session_detail(self, sid: str, user: str) -> dict:
+        """Returns an owned knowledge base with its documents and chat history."""
         with self.warehouse.lock:
             manifest = self.warehouse.owned(sid, user)
             history = self.conversations.read_document_history(sid)
         return dict(self.warehouse.public_manifest(manifest), history=history)
 
     def ingest(self, sid: str, user: str, documents: list[ParsedDocument]) -> dict:
+        """Indexes parsed documents into an owned knowledge base."""
         return self.index.add(sid, user, documents)
 
     def ingest_uploads(self, sid: str, user: str, uploads: list[tuple[str, bytes]]) -> dict:
+        """Validates uploaded files and indexes their parsed content."""
         result = self.ingest(sid, user, [parse_bytes(name, content, self.settings) for name, content in uploads])
         return dict(result, session_id=sid)
 
@@ -106,6 +114,7 @@ class PortalService:
         )
 
     def saved_dataset_session(self, user: str) -> dict | None:
+        """Finds the user's existing indexed server-dataset session."""
         try:
             dataset_key, dataset_documents = self.document_ingestion.dataset_snapshot()
         except HTTPException as error:
@@ -141,37 +150,47 @@ class PortalService:
         return None
 
     def general_chat_history(self, user: str, conversation_id: str) -> list[StoredMessage]:
+        """Returns the owner's saved general-chat history."""
         return self.conversations.general_chat_history(user, conversation_id)
 
     def list_conversations(self, user: str, sid: str | None = None) -> list[dict]:
+        """Lists conversations."""
         return self.conversations.list_conversations(user, sid)
 
     def get_conversation(
         self, user: str, conversation_id: str, sid: str | None = None,
     ) -> list[StoredMessage]:
+        """Returns one saved conversation, optionally limited to a knowledge base."""
         return self.conversations.get_conversation(user, conversation_id, sid)
 
     def direct_chat(self, data: AskRequest, user: str | None = None) -> ChatResponse:
+        """Answers a general chat question without document retrieval."""
         return self.conversations.direct_chat(data, user)
 
     def chat(self, sid: str, user: str, data: AskRequest) -> ChatResponse:
+        """Answers a question using documents in the selected knowledge base."""
         return self.conversations.chat(sid, user, data)
 
     def direct_chat_stream(self, data: AskRequest, user: str) -> Iterator[dict]:
+        """Streams a general chat answer."""
         return self.conversations.direct_chat_stream(data, user)
 
     def chat_stream(self, sid: str, user: str, data: AskRequest) -> Iterator[dict]:
+        """Streams an answer grounded in the selected knowledge base."""
         return self.conversations.chat_stream(sid, user, data)
 
     def analyze(self, doc: ParsedDocument, custom_instructions: str = ""):
+        """Runs the document analysis workflow."""
         return self.document_analysis.analyze(doc, custom_instructions)
 
     def compare(self, ref: ParsedDocument, updated: ParsedDocument, custom_instructions: str = ""):
+        """Runs the document comparison workflow."""
         return self.document_compare.compare(ref, updated, custom_instructions)
 
     def _revision_instructions(
         self, user: str, workflow: DocumentWorkflow, source_files: list[list[str]], review_id: str, instructions: str,
     ) -> str:
+        """Combines saved feedback and user instructions for a report revision."""
         note = self.result_reviews.revision_note(review_id, user, workflow, source_files)
         if not instructions:
             return note
@@ -180,6 +199,7 @@ class PortalService:
     def analyze_upload(
         self, user: str, upload: tuple[str, bytes], instructions: str, revision_of: str | None = None,
     ) -> tuple[DocumentAnalysis, str]:
+        """Analyzes an uploaded document and saves the report for review."""
         name, content = upload
         instructions = instructions.strip()
         settings = self.analysis_settings
@@ -187,6 +207,7 @@ class PortalService:
         source_files = [[name, digest]]
 
         def generate(preferences: str) -> DocumentAnalysis:
+            """Parses the uploaded file and creates its analysis result."""
             return self.analyze(parse_bytes(name, content, settings), preferences)
 
         if revision_of is not None:
@@ -202,10 +223,12 @@ class PortalService:
         self, user: str, reference: tuple[str, bytes], actual: tuple[str, bytes], instructions: str,
         revision_of: str | None = None,
     ) -> tuple[CompareResponse, str]:
+        """Compares two uploaded documents and saves the report for review."""
         instructions = instructions.strip()
         source_files = [[name, sha256(content).hexdigest()] for name, content in (reference, actual)]
 
         def generate(preferences: str) -> CompareResponse:
+            """Parses both uploaded files and creates their comparison result."""
             return self.compare(parse_bytes(*reference, self.settings), parse_bytes(*actual, self.settings), preferences)
 
         if revision_of is not None:
